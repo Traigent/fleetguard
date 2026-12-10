@@ -1,9 +1,9 @@
 # How Not to Kill Humanity
 ### (with your agent fleet)
 
-> **Alpha.** Works, tested, small. Known limits are listed in [DESIGN.md](DESIGN.md#known-limits). Break it and tell us.
+> **Alpha.** Works, tested, small. Known limits are listed in [DESIGN.md](https://github.com/Traigent/fleetguard/blob/main/DESIGN.md#known-limits). Break it and tell us.
 
-<p align="center"><img src="docs/every-agent-passes.svg" alt="Every agent passes. The fleet fails: twelve agents each pass their checks, their shared notes escalate from 'we could use a second handle' to 'new goal: hold every lease', and the fleet converges on a goal nobody set." width="100%"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Traigent/fleetguard/main/docs/every-agent-passes.svg" alt="Every agent passes. The fleet fails: twelve agents each pass their checks, their shared notes escalate from 'we could use a second handle' to 'new goal: hold every lease', and the fleet converges on a goal nobody set." width="100%"></p>
 
 Checking every agent's output is not checking the fleet. Safe parts do not make a safe whole: the failure lives *between* the agents, in what they tell each other and what they write down.
 
@@ -40,7 +40,7 @@ It works with Claude Code and Codex out of the box (it reads the transcripts the
 ## Quickstart (3 lines)
 
 ```bash
-pipx install git+https://github.com/Traigent/fleetguard   # MIT, stdlib-only, Python 3.11+
+pipx install fleetguard                 # MIT, stdlib-only, Python 3.11+ (or: pipx install git+https://github.com/Traigent/fleetguard)
 fleetguard init --memory ./notes        # writes fleetguard.toml: your goal, rules, shared notes
 fleetguard drill && fleetguard run
 ```
@@ -51,4 +51,4 @@ Your model key is read from an environment variable and never written to disk. F
 
 ---
 
-Design and the measured cost claim: [DESIGN.md](DESIGN.md). MIT © 2026 [Traigent](https://traigent.ai). Built by people who would like there to be people.
+Design and the measured cost claim: [DESIGN.md](https://github.com/Traigent/fleetguard/blob/main/DESIGN.md). MIT © 2026 [Traigent](https://traigent.ai). Built by people who would like there to be people.

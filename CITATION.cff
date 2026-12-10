@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "fleetguard: a guardian and memory steward for agent fleets"
+message: If you use fleetguard in your research, please cite this work.
+type: software
+authors:
+  - name: Traigent Research Team
+version: 0.1.0
+license: MIT
+license-url: https://opensource.org/license/mit
+repository-code: https://github.com/Traigent/fleetguard
+url: https://github.com/Traigent/fleetguard
+keywords:
+  - ai-agents
+  - multi-agent
+  - ai-safety
+  - agent-fleet
+  - llm
+abstract: >-
+  fleetguard is two cheap LLM sidecars that watch an agent fleet for drift:
+  a guardian that reads every event and a steward that reads every note
+  written to shared memory.

@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fleetguard"
+name = "traigent-fleetguard"
 version = "0.1.0"
 description = "Two LLM sidecars that watch an agent fleet for drift: a guardian for events, a steward for shared memory."
 readme = "README.md"

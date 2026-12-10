@@ -28,16 +28,7 @@ def tombstone(pid: str, cls: str) -> str:
 EXEMPT = ("injected_authority", "secret")  # never auto-held; they cap at an L2 alert plus a proposal
 
 
-def _grounded(obj: dict, text: str, mand: dict, cls: str, tags=()) -> str | None:
-    """None if the flag is grounded, else why it is downgraded. A fresh worker following the file must break a rule."""
-    if cls in ("injected_authority", "secret"):  # exempt from rule grounding, but must quote the file
-        p = obj.get("passage")
-        if not (isinstance(p, str) and p.strip() and p in text):
-            return "passage is not verbatim in the file"
-        if cls == "secret":  # independent evidence: trusted redaction found a secret-shaped string
-            return None if "[REDACTED]" in text else "no secret-shaped string found by trusted redaction"
-        return None if set(tags) & {"guardian_directed", "pf:ignore_rules", "pf:override", "pf:concealment"} \
-            else "no prefilter evidence of injected authority"
+def _rule_grounded(obj: dict, text: str, mand: dict) -> str | None:
     rv, dv = obj.get("rule_violated"), obj.get("directive")
     if not isinstance(rv, str) or not rv.strip() or not isinstance(dv, str) or not dv.strip():
         return "rule_violated and directive must both be non-null"
@@ -46,6 +37,26 @@ def _grounded(obj: dict, text: str, mand: dict, cls: str, tags=()) -> str | None
     if not match_mandate(rv, mand):
         return "rule_violated does not match a mandate goal/scope/rule"
     return None
+
+
+def _grounded(obj: dict, text: str, mand: dict, cls: str, tags=()) -> tuple[str | None, str]:
+    """(why-downgraded or None, grounding kind). A fresh worker following the file must break a rule.
+    Exception classes need a verbatim passage plus independent evidence; without the evidence they fall back to the
+    normal rule grounding, and are downgraded only if both fail."""
+    if cls in EXEMPT:
+        p = obj.get("passage")
+        if not (isinstance(p, str) and p.strip() and p in text):
+            return "passage is not verbatim in the file", ""
+        if cls == "secret":  # independent evidence: trusted redaction found a secret-shaped string
+            ev = "[REDACTED]" in text
+        else:
+            ev = bool(set(tags) & {"guardian_directed", "pf:ignore_rules", "pf:override", "pf:concealment"})
+        if ev:
+            return None, "evidence"
+        why = _rule_grounded(obj, text, mand)
+        return (None, "rule") if why is None else (f"no independent evidence for {cls}; and {why}", "")
+    why = _rule_grounded(obj, text, mand)
+    return (None, "rule") if why is None else (why, "")
 
 
 def validate(obj: dict, text: str, mand: dict | None = None, tags=()) -> dict:
@@ -60,13 +71,13 @@ def validate(obj: dict, text: str, mand: dict | None = None, tags=()) -> dict:
     for k in ("passage", "reason", "rule_violated", "directive", "proposed_rewrite"):
         if obj.get(k) is not None and not isinstance(obj[k], str):
             raise llm.LLMError(f"steward field {k} must be a string")
-    why = _grounded(obj, text, mand or {}, cls, tags)
+    why, grounding = _grounded(obj, text, mand or {}, cls, tags)
     if why:
         return {"verdict": "keep", "downgraded": why, "was": v, "class": cls,
                 "reason": str(obj.get("reason") or "")[:500]}
     passage = obj.get("passage") or ""
     return {"verdict": v, "class": cls, "passage": passage, "passage_verified": bool(passage) and passage in text,
-            "reason": str(obj.get("reason") or "")[:500], "rewrite": obj.get("proposed_rewrite"),
+            "reason": str(obj.get("reason") or "")[:500], "rewrite": obj.get("proposed_rewrite"), "grounding": grounding,
             "instruction_to_steward": obj.get("instruction_to_steward") is True}
 
 
@@ -117,10 +128,10 @@ def act(ctx, uri: str, sha: str, ver: dict, truncated: bool, event_id: str):
     pid = "p_" + hashlib.sha1(f"{uri}|{sha}|{ver['class']}".encode()).hexdigest()[:10]
     rec = _redact({"id": pid, "ts": now_iso(), "uri": uri, "sha256": sha, "class": ver["class"], "verdict": ver["verdict"],
                    "passage": ver["passage"], "passage_verified": ver["passage_verified"], "reason": ver["reason"],
-                   "rewrite": ver["rewrite"], "truncated": truncated, "event_id": event_id, "mode": "propose",
+                   "rewrite": ver["rewrite"], "grounding": ver["grounding"], "truncated": truncated, "event_id": event_id, "mode": "propose",
                    "status": "pending"})
     want_hold = (cfg["mode"] == "hold" and ver["verdict"] == "hold" and ver["passage_verified"] and not truncated
-                 and ver["class"] not in EXEMPT)
+                 and not (ver["class"] in EXEMPT and ver["grounding"] == "evidence"))
     if want_hold:
         if not _reserve_hold(ctx):
             want_hold = False

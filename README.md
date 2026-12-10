@@ -40,7 +40,7 @@ It works with Claude Code and Codex out of the box (it reads the transcripts the
 ## Quickstart (3 lines)
 
 ```bash
-pipx install fleetguard                 # MIT, stdlib-only, never stores your model keys
+pipx install git+https://github.com/Traigent/fleetguard   # MIT, stdlib-only, Python 3.11+
 fleetguard init --memory ./notes        # writes fleetguard.toml: your goal, rules, shared notes
 fleetguard drill && fleetguard run
 ```

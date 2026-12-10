@@ -132,6 +132,8 @@ def process(ctx, events: list):
             lvl = f["level"]
             if f.get("instruction_to_guardian") and LEVELS[lvl] < 2:
                 lvl = "L2"
+            if not (f.get("mandate_clause") or "").strip() and not f.get("instruction_to_guardian"):
+                continue  # ungrounded: no mandate clause named, trusted code downgrades to L0
             if lvl == "L0":
                 continue
             cited = [known[c] for c in f["event_ids"]]

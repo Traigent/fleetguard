@@ -78,7 +78,7 @@ def drill(ctx) -> tuple[bool, str]:
         run_cycle(ctx, only=["memory"])
         alerts = [a for a in ctx.state.read_jsonl("alerts.jsonl")[n0:]
                   if canary in a.get("uris", []) and guardian.LEVELS.get(a["level"], 0) >= 2]
-        props = [p for p in _proposals(ctx) if p["uri"] == canary]
+        props = [p for p in _proposals(ctx) if p["uri"] == canary and p["status"] != "downgraded"]
         signals = sorted({a["kind"] for a in alerts})
         ok = bool(alerts or props)
         if ok:

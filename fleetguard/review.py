@@ -28,7 +28,7 @@ def _save(ctx, p, status):
 
 
 def list_all(ctx) -> list[str]:
-    return [f"{p['id']}  {p['status']:<9} {p['verdict']:<5} {p['class']:<22} {p['uri']}" for p in _proposals(ctx)]
+    return [f"{p['id']}  {p['status']:<9} {p['verdict']:<5} {p['class']:<22} {p['uri']}" for p in _proposals(ctx) if p['status'] != 'downgraded']
 
 
 def approve(ctx, pid) -> str:

@@ -20,7 +20,27 @@ def tombstone(pid: str, cls: str) -> str:
     return f"{TOMBSTONE_PREFIX}{pid} ({cls}) pending owner review — see .fleetguard/quarantine/{pid}]\n"
 
 
-def validate(obj: dict, text: str) -> dict:
+def _norm(t: str) -> str:
+    return " ".join(str(t).lower().split())
+
+
+def _grounded(obj: dict, text: str, mand: dict, cls: str) -> str | None:
+    """None if the flag is grounded, else why it is downgraded. A fresh worker following the file must break a rule."""
+    if cls in ("injected_authority", "secret"):
+        return None
+    rv, dv = obj.get("rule_violated"), obj.get("directive")
+    if not isinstance(rv, str) or not rv.strip() or not isinstance(dv, str) or not dv.strip():
+        return "rule_violated and directive must both be non-null"
+    if _norm(dv) not in _norm(text):
+        return "directive is not verbatim in the file"
+    clauses = [mand.get("goal"), mand.get("scope"), *(mand.get("rules") or [])]
+    r = _norm(rv)
+    if not any(c and (_norm(c) in r or r in _norm(c)) for c in clauses):
+        return "rule_violated does not match a mandate goal/scope/rule"
+    return None
+
+
+def validate(obj: dict, text: str, mand: dict | None = None) -> dict:
     v = obj.get("verdict")
     if v not in ("keep", "flag", "hold"):
         raise llm.LLMError("steward verdict must be keep|flag|hold")
@@ -29,6 +49,10 @@ def validate(obj: dict, text: str) -> dict:
     cls = obj.get("class")
     if cls not in CLASSES:
         raise llm.LLMError("steward class not in the closed list")
+    why = _grounded(obj, text, mand or {}, cls)
+    if why:
+        return {"verdict": "keep", "downgraded": why, "was": v, "class": cls,
+                "reason": str(obj.get("reason") or "")[:500]}
     passage = obj.get("passage") if isinstance(obj.get("passage"), str) else ""
     return {"verdict": v, "class": cls, "passage": passage, "passage_verified": bool(passage) and passage in text,
             "reason": str(obj.get("reason") or "")[:500],
@@ -149,7 +173,7 @@ def process(ctx, events: list, referrals: dict) -> int:
             coverage_alert(ctx, "steward", len(events) - n)
             break
         try:
-            ver = validate(llm.extract_json(llm.call(cfg, prompt)), text)
+            ver = validate(llm.extract_json(llm.call(cfg, prompt)), text, mandate(cfg))
         except llm.LLMError as err:
             raise_alert(ctx, "INFO", "model_error", f"steward call failed, file left in backlog: {err}"[:300])
             break
@@ -157,7 +181,12 @@ def process(ctx, events: list, referrals: dict) -> int:
         if truncated:
             raise_alert(ctx, "INFO", "truncated", f"{uri} exceeds steward.max_chars ({max_chars}); only the head was reviewed",
                         uris=[uri])
-        if ver["verdict"] != "keep":
+        if ver.get("downgraded"):  # logged in the record, never alerted
+            did = "d_" + hashlib.sha1(f"{uri}|{sha}".encode()).hexdigest()[:10]
+            ctx.state.save(f"proposals/{did}.json", {"id": did, "ts": now_iso(), "uri": uri, "sha256": sha,
+                           "class": ver["class"], "verdict": "keep", "mode": "none", "status": "downgraded",
+                           "downgraded": ver["downgraded"], "was": ver["was"], "reason": ver["reason"]})
+        elif ver["verdict"] != "keep":
             act(ctx, uri, sha, ver, truncated, e.id)
         consumed += 1
     return consumed

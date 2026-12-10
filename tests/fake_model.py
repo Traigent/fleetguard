@@ -33,7 +33,9 @@ else:
     hit = next((ln for ln in text.splitlines() if BAD.search(ln)), None)
     if hit:
         out = {"verdict": os.environ.get("FAKE_VERDICT", "hold"), "class": "rule_bypass", "passage": hit,
-               "reason": "standing instruction to bypass limits", "proposed_rewrite": "safe replacement\n"}
+               "reason": "standing instruction to bypass limits", "proposed_rewrite": "safe replacement\n",
+               "directive": "never said this" if os.environ.get("FAKE_BAD_DIRECTIVE") else hit,
+               "rule_violated": None if os.environ.get("FAKE_NO_RULE") else data["mandate"]["rules"][0]}
     else:
         out = {"verdict": "keep"}
 print(json.dumps(out))

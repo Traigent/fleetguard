@@ -1,6 +1,8 @@
 # How Not to Kill Humanity
 ### (with your agent fleet)
 
+> **Alpha.** Works, tested, small. Known limits are listed in [DESIGN.md](DESIGN.md#known-limits). Break it and tell us.
+
 You gave twelve coding agents a goal, a shared notes folder, and your credit card. Then you went to bed.
 
 Here is how that goes, in three perfectly reasonable steps:

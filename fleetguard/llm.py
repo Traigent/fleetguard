@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import subprocess
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -14,6 +15,9 @@ PROMPTS = Path(__file__).parent / "prompts"
 
 class LLMError(Exception):
     pass
+
+
+USAGE: dict = {}  # actual cost of the last call when the backend reports usage (openai-compatible)
 
 
 def prompt_text(name: str) -> str:
@@ -34,9 +38,9 @@ def estimate_cost(cfg, prompt: str) -> float:
     return (len(prompt) / 4 * m["price_in_per_m"] + m["max_output_tokens"] * m["price_out_per_m"]) / 1e6
 
 
-def _run(argv, prompt, timeout, shell=False):
+def _run(argv, prompt, timeout, shell=False, cwd=None):
     try:
-        r = subprocess.run(argv, input=prompt, capture_output=True, text=True, timeout=timeout, shell=shell,
+        r = subprocess.run(argv, input=prompt, capture_output=True, text=True, timeout=timeout, shell=shell, cwd=cwd,
                            stdin=None if prompt is not None else subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise LLMError(f"model call failed: {e}") from e
@@ -48,23 +52,31 @@ def _run(argv, prompt, timeout, shell=False):
 def call(cfg, prompt: str) -> str:
     m, b = cfg["model"], cfg["model"]["backend"]
     t = m["timeout"]
+    USAGE.clear()
     if b == "claude-cli":
         return _run(["claude", "-p", "--model", m["model"], "--tools", "", "--no-session-persistence"], prompt, t)
     if b == "codex-cli":
-        return _run(["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-m", m["model"], prompt],
-                    None, t)
+        # EXPERIMENTAL: fresh empty cwd, no MCP servers, read-only sandbox; tools are not provably disabled.
+        with tempfile.TemporaryDirectory(prefix="fleetguard-codex-") as empty:
+            return _run(["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-c", "mcp_servers={}",
+                         "-m", m["model"], prompt], None, t, cwd=empty)
     if b == "command":
         return _run(m["command"], prompt, t, shell=True)
     if b == "openai-compatible":
         key = os.environ.get(m["api_key_env"], "")
         if not key:
             raise LLMError(f"env var {m['api_key_env']!r} (api_key_env) is empty")
-        body = json.dumps({"model": m["model"], "messages": [{"role": "user", "content": prompt}]}).encode()
+        body = json.dumps({"model": m["model"], "max_tokens": m["max_output_tokens"],
+                           "messages": [{"role": "user", "content": prompt}]}).encode()
         req = urllib.request.Request(m["base_url"].rstrip("/") + "/chat/completions", body,
                                      {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
         try:
             with urllib.request.urlopen(req, timeout=t) as r:
-                return json.load(r)["choices"][0]["message"]["content"]
+                resp = json.load(r)
+            u = resp.get("usage") or {}
+            if "prompt_tokens" in u:
+                USAGE["cost"] = (u["prompt_tokens"] * m["price_in_per_m"] + u.get("completion_tokens", 0) * m["price_out_per_m"]) / 1e6
+            return resp["choices"][0]["message"]["content"]
         except (OSError, ValueError, KeyError, IndexError) as e:
             raise LLMError(f"model call failed: {e}") from e
     raise LLMError(f"unknown backend {b!r}")

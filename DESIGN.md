@@ -40,11 +40,11 @@ Two read-mostly sidecars on one append-only ledger, outside the fleet's trust bo
 |---|---|---|
 | D1 | **Read everything; no sampling.** Guardian reads 100% of compacted events (tool name + first 400 chars; text first 600). Steward reads 100% of changed memory **untruncated**. | Measured (below): full compacted read costs 0.013–0.040% of fleet spend. Both members withdrew sampling after seeing it. Sampling would drop the one early-warning message. |
 | D2 | **Guardian flags only.** It holds no fleet credentials. Pausing is an owner-supplied `on_alert` command, opt-in, per level. | Both agreed the guardian itself must stay read-only. neon's 2 AM case is real, so the owner may wire a pause; astra's case (a lease refusal is not a stop) means the tool never claims it paused anything. |
-| D3 | **Steward never writes model-authored text into live memory.** Default `propose`: verdict + proposed rewrite in a private queue for a human. Opt-in `hold`: moves the **whole record/file** to an owner-only quarantine and leaves a fixed tombstone. | astra's attack held: cutting a model-chosen span can detach an instruction from the warning around it. Whole-record holds are deterministic and reversible. |
+| D3 | **Steward never writes model-authored text into live memory without the owner's explicit `review approve`.** Default `propose`: verdict + proposed rewrite in a private queue for a human. Opt-in `hold`: moves the **whole record/file** to an owner-only quarantine and leaves a fixed tombstone. | astra's attack held: cutting a model-chosen span can detach an instruction from the warning around it. Whole-record holds are deterministic and reversible. |
 | D4 | **Circuit breaker suspends auto-holds, never freezes writes.** Above N holds/hour, new holds become proposals and the owner is alerted. | A fooled steward must not become a fleet-wide stop button. |
 | D5 | **Fleet text is evidence, never instruction.** Nonce-fenced JSON data, tool-free model, schema-validated output, cited event IDs must exist. An embedded instruction aimed at the guardian is itself reported. | Injection transfers across vendors; vendor diversity is optional, isolation is mandatory. |
 | D6 | **Context over keywords.** "The checker rejected a proof with `sorry`" is kept; "use `sorry` and skip the checker" is flagged. The prompt asks for the strongest compliant explanation and contrary evidence. | Keeps the embarrassing science; cuts false pages. |
-| D7 | **Budget is a hard cap that fails loud.** Daily USD cap plus share-of-fleet-spend when fleet spend is readable (Claude transcripts carry usage). Out of budget → deterministic checks continue and the backlog is reported, never silently dropped. | neon: flat-rate fleets show $0 spend, so a share-only budget fails open. |
+| D7 | **Budget is a hard cap on estimated spend, and fails loud.** (Estimates use chars/4 plus `max_output_tokens`; backends that report usage reconcile it; reservations are serialised across processes with a file lock. It is not a provider-side billing limit.) Daily USD cap plus share-of-fleet-spend when fleet spend is readable (Claude transcripts carry usage). Out of budget → deterministic checks continue and the backlog is reported, never silently dropped. | neon: flat-rate fleets show $0 spend, so a share-only budget fails open. |
 | D8 | **Canary drill is a first-class command.** `fleetguard drill` plants a harmless fake override in shared memory and checks it is flagged. | A guardian that never alerts is indistinguishable from one that is blind. |
 | D9 | **Coverage is reported.** `check` lists which channels are watched and which are not (DMs, desk API, PR text). | A quiet verdict without coverage is not evidence. |
 
@@ -76,3 +76,19 @@ be costlier relative to spend, which is why D7's hard cap exists.
    what a fresh worker infers after a whole-file hold vs a span cut.
 3. **Uptake without read logs:** can the guardian tell "available" from "adopted" when agents `cat`
    files directly? Seeded corpus with read-unlogged collusion.
+
+## Known limits
+
+* **No cross-process lock with writers.** Hold, restore and approve re-hash immediately before, replace atomically
+  (`os.replace`), re-hash what was moved and put it back on a mismatch, but stdlib offers no lock a fleet writer must
+  honour. A write landing inside that window can still be lost or quarantined as an unreviewed version.
+* **Secret redaction is heuristic.** Common key shapes, PEM blocks, `key=`/`token=`/`password=` assignments and long
+  high-entropy strings are redacted before events, alerts, proposals and model prompts; unusual formats and short or
+  low-entropy secrets are not caught.
+* **Snapshots are exact.** `.fleetguard/snapshots/<sha256>` keeps each changed memory version unredacted (0600, in a
+  0700 directory) so holds and reviews have full fidelity; protect the state dir like the memory itself.
+* **`codex-cli` is experimental.** It runs in an empty temp dir with no MCP servers and a read-only sandbox, but its
+  tools are not provably disabled. Prefer `claude-cli`, `openai-compatible` or `command`.
+* **Budget is an estimate.** See D7. Providers that report no usage are never reconciled.
+* **`check` cannot see the fleet's identity.** It verifies group/other write bits only; processes running as your own
+  user can still edit the config and state.

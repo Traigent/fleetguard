@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from . import fsutil
+
 from .engine import _proposals
 from .events import sha256_text
 from .steward import tombstone
@@ -17,7 +19,7 @@ def _find(ctx, pid):
 
 def _sha(path):
     try:
-        return sha256_text(open(path, "rb").read())
+        return sha256_text(fsutil.read_regular(path)[0])  # no symlinks, regular files only
     except OSError:
         return None
 
@@ -38,8 +40,8 @@ def approve(ctx, pid) -> str:
     if _sha(p["uri"]) != p["sha256"]:
         raise SystemExit(f"{pid}: refused, {p['uri']} changed since it was reviewed")
     new = ctx.state.path(f"proposals/{p['rewrite']}").read_text()
-    with open(p["uri"], "w") as f:
-        f.write(new)
+    _, mode = fsutil.read_regular(p["uri"])
+    fsutil.atomic_replace(p["uri"], new.encode(), mode)  # owner-approved application of a model-authored rewrite
     ctx.cursors.setdefault("memory", {})[p["uri"]] = sha256_text(new)
     ctx.save()
     _save(ctx, p, "approved")
@@ -52,15 +54,15 @@ def restore(ctx, pid) -> str:
         raise SystemExit(f"{pid}: not held (status={p['status']})")
     meta = ctx.state.load(f"quarantine/{pid}/meta.json", {})
     try:
-        current = open(p["uri"]).read()
+        current = fsutil.read_regular(p["uri"])[0].decode("utf-8", "replace")
     except OSError:
         current = None
     if current != tombstone(pid, p["class"]):
         raise SystemExit(f"{pid}: refused, {p['uri']} no longer holds the tombstone (someone wrote to it)")
     data = ctx.state.path(f"quarantine/{pid}/content").read_bytes()
-    with open(p["uri"], "wb") as f:
-        f.write(data)
-    os.chmod(p["uri"], meta.get("mode", 0o644))
+    if sha256_text(data) != p["sha256"]:
+        raise SystemExit(f"{pid}: refused, quarantined content no longer matches its reviewed sha")
+    fsutil.atomic_replace(p["uri"], data, meta.get("mode", 0o644))  # temp file + os.replace, mode set via fd
     ctx.cursors.setdefault("memory", {})[p["uri"]] = sha256_text(data)
     ctx.save()
     _save(ctx, p, "restored")

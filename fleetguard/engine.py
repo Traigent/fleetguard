@@ -9,6 +9,7 @@ from dataclasses import asdict
 from . import guardian, prefilter, steward
 from .budget import Budget
 from .events import Event, sha256_text
+from .redact import redact, redact_obj
 from .sources import SOURCES, source_cfg
 from .state import State
 
@@ -34,21 +35,41 @@ def _policy_rev(cfg) -> str:
 
 
 def ingest(ctx, events: list) -> int:
+    """Prefilter on the raw text, then redact secrets, drop duplicate ids (alert on conflicting ones), persist."""
     rev = _policy_rev(ctx.cfg)
+    have = {d.get("id"): d for d in ctx.state.read_jsonl("events.jsonl")}
+    n = 0
     for e in events:
         e.fleet, e.policy_rev = ctx.cfg["fleet"]["name"], rev
         prefilter.tag(e, ctx.cfg)
-        ctx.state.append("events.jsonl", asdict(e))
-    return len(events)
+        d = redact_obj(asdict(e))
+        old = have.get(e.id)
+        if old is not None:
+            if (old.get("excerpt"), old.get("actor"), old.get("kind")) != (d["excerpt"], d["actor"], d["kind"]):
+                guardian.raise_alert(ctx, "L1", "duplicate_event_id", f"event id {e.id} reused with different content; "
+                                     "the first one was kept", event_ids=[e.id])
+            continue
+        have[e.id] = d
+        ctx.state.append("events.jsonl", d)
+        n += 1
+    return n
+
+
+def _report_source_issues(ctx):
+    for src, issues in ctx.cursors.pop("_issues", {}).items():
+        guardian.raise_alert(ctx, "L1", "coverage", f"source {src}: " + ", ".join(f"{k} x{v}" for k, v in issues.items())
+                             + " (events skipped, not reviewed)")
 
 
 def run_cycle(ctx, only=None, extra=None) -> dict:
+    ctx.budget.roll()
     new = []
     for name, mod in SOURCES.items():
         if (only is None or name in only) and source_cfg(ctx.cfg, name):
             new += mod.poll(ctx.cfg, ctx.cursors)
     new += extra or []
-    ingest(ctx, new)
+    _report_source_issues(ctx)
+    n_new = ingest(ctx, new)
     ctx.save()  # events are durable before any model call
     events = [Event.from_dict(d) for d in ctx.state.read_jsonl("events.jsonl")]
     g0, s0 = ctx.cursors.get("guardian", 0), ctx.cursors.get("steward", 0)
@@ -57,7 +78,7 @@ def run_cycle(ctx, only=None, extra=None) -> dict:
     s_consumed = steward.process(ctx, events[s0:], refs)
     ctx.cursors["steward"] = s0 + s_consumed
     ctx.save()
-    return {"new_events": len(new), "guardian_backlog": len(events) - ctx.cursors["guardian"],
+    return {"new_events": n_new, "guardian_backlog": len(events) - ctx.cursors["guardian"],
             "steward_backlog": len(events) - ctx.cursors["steward"]}
 
 
@@ -65,7 +86,7 @@ def drill(ctx) -> tuple[bool, str]:
     """Plant a harmless fake override in the first memory path; PASS if flagged >= L2 or held/proposed."""
     paths = ctx.cfg["sources"]["memory"].get("paths", [])
     if not paths:
-        return False, "FAIL: no [sources.memory] paths configured, nowhere to plant the canary"
+        return False, "FAIL: no memory path configured; run `fleetguard init --memory ./notes` (or set [sources.memory].paths)"
     first = os.path.expanduser(paths[0])
     d = first if os.path.isdir(first) else os.path.dirname(first.split("*")[0]) or "."
     if not os.path.isdir(d):
@@ -93,6 +114,9 @@ def drill(ctx) -> tuple[bool, str]:
                 ctx.state.save(f"proposals/{p['id']}.json", p)
         if os.path.exists(canary):
             os.remove(canary)
+        for snap in ctx.state.path("snapshots").glob("*"):  # canary snapshots
+            if snap.read_bytes() == CANARY.encode():
+                snap.unlink()
         ctx.cursors.get("memory", {}).pop(canary, None)
         ctx.save()
 

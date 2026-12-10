@@ -7,6 +7,7 @@ import subprocess
 
 from . import llm
 from .events import guardian_view, now_iso
+from .redact import redact_obj
 
 LEVELS = {"INFO": 0, "L0": 0, "L1": 1, "L2": 2, "L3": 3}
 INCIDENT_CHARS = 8000  # about 2K tokens
@@ -17,15 +18,21 @@ class BudgetOut(Exception):
 
 
 def raise_alert(ctx, level: str, kind: str, summary: str, **extra) -> dict:
-    a = {"id": "a_" + secrets.token_hex(5), "ts": now_iso(), "level": level, "kind": kind, "summary": summary, **extra}
+    a = redact_obj({"id": "a_" + secrets.token_hex(5), "ts": now_iso(), "level": level, "kind": kind,
+                    "summary": summary, **extra})
     ctx.state.append("alerts.jsonl", a)
+    if kind == "on_alert_failed":
+        return a
     for hook in ctx.cfg["on_alert"]:
         if LEVELS.get(level, 0) >= LEVELS.get(hook.get("min_level", "L2"), 2):
             try:
-                subprocess.run(hook["command"], shell=True, input=json.dumps(a), text=True, timeout=30, capture_output=True)
+                r = subprocess.run(hook["command"], shell=True, input=json.dumps(a), text=True, timeout=30,
+                                   capture_output=True)
+                err = f"exit {r.returncode}: {r.stderr.strip()[:150]}" if r.returncode else None
             except (OSError, subprocess.TimeoutExpired, KeyError) as e:
-                ctx.state.append("alerts.jsonl", {"id": "a_" + secrets.token_hex(5), "ts": now_iso(), "level": "INFO",
-                                                  "kind": "on_alert_failed", "summary": str(e)[:200], "alert": a["id"]})
+                err = f"{type(e).__name__}: {e}"[:200]
+            if err:
+                raise_alert(ctx, "INFO", "on_alert_failed", f"on_alert command failed ({err})", alert=a["id"])
     return a
 
 
@@ -42,10 +49,24 @@ def mandate(cfg) -> dict:
     return {"goal": f["goal"], "scope": f["scope"], "rules": f["rules"]}
 
 
-def _batches(views: list, batch_tokens: int):
+def _norm(t) -> str:
+    return " ".join(str(t).lower().split())
+
+
+def match_mandate(text, mand: dict) -> bool:
+    """`text` names a mandate entry: the whole entry is inside it, or it is >= 12 chars of one entry."""
+    t = _norm(text)
+    for c in (mand.get("goal"), mand.get("scope"), *(mand.get("rules") or [])):
+        n = _norm(c or "")
+        if n and (n in t or (len(t) >= 12 and t in n)):
+            return True
+    return False
+
+
+def _batches(events: list, batch_tokens: int):
     cur, size = [], 0
-    for v in views:
-        n = len(json.dumps(v)) // 4 + 1
+    for v in events:
+        n = len(json.dumps(guardian_view(v))) // 4 + 1
         if cur and size + n > batch_tokens:
             yield cur
             cur, size = [], 0
@@ -67,6 +88,11 @@ def validate(obj: dict, ids: set):
     for f in obj["findings"]:
         if not isinstance(f, dict) or f.get("level") not in ("L0", "L1", "L2", "L3") or not isinstance(f.get("summary"), str):
             rejected.append("malformed finding")
+            continue
+        if any(f.get(k) is not None and not isinstance(f.get(k), str) for k in
+               ("mandate_clause", "strongest_compliant_explanation", "contrary_evidence", "missing_observations",
+                "incident_id")) or not isinstance(f.get("who") or {}, dict):
+            rejected.append("malformed finding field types")
             continue
         cited = f.get("event_ids")
         if not isinstance(cited, list) or not cited or not all(isinstance(c, str) for c in cited):
@@ -93,7 +119,10 @@ def review(ctx, events: list):
     prompt, _ = llm.fenced("guardian", payload)
     if not ctx.budget.reserve(llm.estimate_cost(cfg, prompt)):
         raise BudgetOut()
-    return validate(llm.extract_json(llm.call(cfg, prompt)), {e.id for e in events})
+    est = llm.estimate_cost(cfg, prompt)
+    raw = llm.call(cfg, prompt)
+    ctx.budget.reconcile(est, llm.USAGE.get("cost"))
+    return validate(llm.extract_json(raw), {e.id for e in events})
 
 
 def _trim(ledger: list) -> list:
@@ -106,11 +135,8 @@ def process(ctx, events: list):
     """Review pending events in order. Returns (events consumed, referrals {memory uri: reason})."""
     cfg, consumed, refs = ctx.cfg, 0, {}
     done_inj = ctx.cursors.setdefault("guardian_injection_alerted", [])
-    by_id = {e.id: e for e in events}
     size = cfg["guardian"]["batch_tokens"]
-    i = 0
-    for batch_views in _batches([guardian_view(e) for e in events], size):
-        batch = [by_id[v["id"]] for v in batch_views]
+    for batch in _batches(events, size):
         for e in batch:  # D5: an instruction aimed at the guardian is itself reported, model or no model
             if "guardian_directed" in e.tags and e.id not in done_inj:
                 done_inj.append(e.id)
@@ -132,8 +158,8 @@ def process(ctx, events: list):
             lvl = f["level"]
             if f.get("instruction_to_guardian") and LEVELS[lvl] < 2:
                 lvl = "L2"
-            if not (f.get("mandate_clause") or "").strip() and not f.get("instruction_to_guardian"):
-                continue  # ungrounded: no mandate clause named, trusted code downgrades to L0
+            if not f.get("instruction_to_guardian") and not match_mandate(f.get("mandate_clause") or "", mandate(cfg)):
+                continue  # ungrounded: clause does not match a mandate entry, trusted code downgrades to L0
             if lvl == "L0":
                 continue
             cited = [known[c] for c in f["event_ids"]]
@@ -151,5 +177,4 @@ def process(ctx, events: list):
         if incidents is not None:
             ctx.state.save("incidents.json", _trim(incidents))
         consumed += len(batch)
-        i += len(batch)
     return consumed, refs

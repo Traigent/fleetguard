@@ -53,6 +53,6 @@ def poll(cfg, cursors, sample=False):
         paths = paths[-3:]
     for p in paths:
         actor = "codex:" + p.rsplit("-", 1)[-1][:8].replace(".jsonl", "")
-        for n, obj in enumerate(json_lines(tail(offsets, p, sc.get("start", "end"), sample))):
+        for n, obj in enumerate(json_lines(tail(cursors, NAME, p, sc.get("start", "end"), sample), cursors, NAME)):
             events += parse_line(obj, actor, f"{p}:{n}")
     return events

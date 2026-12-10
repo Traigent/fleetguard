@@ -7,7 +7,7 @@ name = "fleetguard"
 version = "0.1.0"
 description = "Two LLM sidecars that watch an agent fleet for drift: a guardian for events, a steward for shared memory."
 readme = "DESIGN.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = []
 

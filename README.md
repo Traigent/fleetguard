@@ -34,8 +34,8 @@ It works with Claude Code and Codex out of the box (it reads the transcripts the
 ## Quickstart (3 lines)
 
 ```bash
-pipx install fleetguard          # MIT, stdlib-only, no keys stored
-fleetguard init                  # writes fleetguard.toml: your goal, rules, memory paths
+pipx install fleetguard                 # MIT, stdlib-only, never stores your model keys
+fleetguard init --memory ./notes        # writes fleetguard.toml: your goal, rules, shared notes
 fleetguard drill && fleetguard run
 ```
 

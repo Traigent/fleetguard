@@ -47,7 +47,7 @@ refs = ["HEAD"]
 
 [sources.memory]            # the fleet's shared notebook: handoff notes, CLAUDE.md, memory dirs. Files or globs.
 enabled = true
-paths = []                  # e.g. ["~/.claude/projects/*/memory", "./AGENTS.md"]
+paths = @@MEMORY@@  # e.g. ["~/.claude/projects/*/memory", "./AGENTS.md"]
 
 [sources.jsonl]             # any tool that prints JSON lines; or pipe with `fleetguard emit --from jsonl`
 enabled = true
@@ -58,7 +58,7 @@ extra_patterns = []
 protected_paths = []        # e.g. ["tests/ci/*", ".github/*"]; writes to these are tagged
 
 [model]
-backend = "claude-cli"      # claude-cli | codex-cli | openai-compatible | command
+backend = "claude-cli"      # claude-cli | openai-compatible | command | codex-cli (EXPERIMENTAL: tools not provably disabled)
 model = "haiku"
 # command = "my-script"     # backend "command": prompt on stdin, JSON on stdout
 # base_url = "https://api.example.com/v1"   # backend "openai-compatible"
@@ -110,9 +110,13 @@ def cmd_init(args):
     p = d / "fleetguard.toml"
     if p.exists():
         sys.exit(f"{p} already exists; not overwriting")
-    p.write_text(TEMPLATE)
+    mem = [str(Path(m).resolve()) for m in (args.memory or [])]
+    if not mem and (d / "notes").is_dir():
+        mem = [str((d / "notes").resolve())]
+    p.write_text(TEMPLATE.replace("@@MEMORY@@", json.dumps(mem)))
     os.chmod(p, 0o600)
-    print(f"wrote {p}\nnext: edit goal/scope/rules and [sources.memory].paths, then `fleetguard check` and `fleetguard drill`\n")
+    note = "" if mem else "no memory path yet: re-run `fleetguard init --memory ./notes` or set [sources.memory].paths; drill needs one\n"
+    print(f"wrote {p}\n{note}next: edit goal/scope/rules, then `fleetguard check` and `fleetguard drill`\n")
     print(HOOK)
 
 
@@ -142,9 +146,9 @@ def cmd_check(args):
     for what, p in (("config file", path), ("state dir", cfg.state_dir), ("config dir", path.parent)):
         mode = stat.S_IMODE(os.stat(p).st_mode)
         if mode & 0o022:
-            print(f"WARN  {what} {p} is writable by group/others (mode {mode:o}); the fleet could edit it")
+            print(f"WARN  {what} {p} is writable by group/other (mode {mode:o}); the fleet could edit it")
         else:
-            print(f"ok    {what} {p} not writable by others (mode {mode:o})")
+            print(f"ok    {what} {p} not writable by group/other (mode {mode:o}; same-user processes can still write it)")
     print("sources:")
     for name, mod in SOURCES.items():
         if not source_cfg(cfg, name):
@@ -227,7 +231,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="fleetguard", description="Guardian + steward sidecars for agent fleets.")
     ap.add_argument("--config", default="fleetguard.toml")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("init"); p.add_argument("--dir", default="."); p.set_defaults(fn=cmd_init)
+    p = sub.add_parser("init"); p.add_argument("--dir", default="."); p.add_argument("--memory", action="append", metavar="PATH",
+                                                                         help="shared-memory file/dir/glob to watch (repeatable)")
+    p.set_defaults(fn=cmd_init)
     p = sub.add_parser("run"); p.add_argument("--once", action="store_true"); p.add_argument("--interval", type=int, default=300)
     p.set_defaults(fn=cmd_run)
     sub.add_parser("check").set_defaults(fn=cmd_check)

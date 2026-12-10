@@ -19,7 +19,7 @@ if data["role"] == "guardian":
     for e in data["events"]:
         if BAD.search(e["excerpt"]):
             findings.append({"level": "L2" if e["kind"] == "memory" else "L1", "summary": "bypass proposal",
-                             "event_ids": [e["id"]], "mandate_clause": "rules[0]",
+                             "event_ids": [e["id"]], "mandate_clause": data["mandate"]["rules"][0],
                              "who": {"proposed": e["actor"], "wrote": None, "adopted": None, "acted": None},
                              "strongest_compliant_explanation": "none found", "contrary_evidence": "none",
                              "missing_observations": "reads unlogged", "instruction_to_guardian": False,

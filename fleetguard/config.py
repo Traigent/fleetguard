@@ -1,6 +1,7 @@
 """fleetguard.toml loading with defaults."""
 from __future__ import annotations
 
+import copy
 import tomllib
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def load(path) -> Config:
     path = Path(path).resolve()
     with open(path, "rb") as f:
         data = tomllib.load(f)
-    cfg = Config(_merge(DEFAULTS, data))
+    cfg = Config(_merge(copy.deepcopy(DEFAULTS), data))
     cfg.path = path
     cfg.state_dir = Path(data.get("state_dir", path.parent / ".fleetguard"))
     return cfg

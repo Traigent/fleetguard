@@ -68,7 +68,7 @@ def poll(cfg, cursors, sample=False):
     if sample:
         paths = sorted(paths, key=lambda p: -__import__("os").path.getmtime(p))[:3]
     for p in paths:
-        for n, obj in enumerate(json_lines(tail(offsets, p, sc.get("start", "end"), sample))):
+        for n, obj in enumerate(json_lines(tail(cursors, NAME, p, sc.get("start", "end"), sample), cursors, NAME)):
             events += parse_line(obj, f"{p}:{n}")
             msg = obj.get("message")
             if obj.get("type") == "assistant" and isinstance(msg, dict) and isinstance(msg.get("usage"), dict):

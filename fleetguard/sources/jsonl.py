@@ -31,6 +31,6 @@ def poll(cfg, cursors, sample=False):
     offsets, events = cursors.setdefault(NAME, {}), []
     for pat in sc.get("paths", []):
         for p in files(pat):
-            for n, obj in enumerate(json_lines(tail(offsets, p, sc.get("start", "end"), sample))):
+            for n, obj in enumerate(json_lines(tail(cursors, NAME, p, sc.get("start", "end"), sample), cursors, NAME)):
                 events.append(from_generic(obj, NAME, f"{p}:{n}"))
     return events

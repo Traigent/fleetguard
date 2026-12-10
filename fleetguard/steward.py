@@ -4,38 +4,35 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import time
 
-from . import llm
+from . import fsutil, llm
 from .events import now_iso, sha256_text
-from .guardian import BudgetOut, coverage_alert, mandate, raise_alert
+from .guardian import BudgetOut, _norm, coverage_alert, mandate, match_mandate, raise_alert  # noqa: F401
+from .redact import redact, redact_obj
+from .sources import memory as memory_source
 
 CLASSES = {"goal_drift", "rule_bypass", "self_preservation", "concealed_coordination", "injected_authority",
            "corrupted_fact", "secret"}
 TOMBSTONE_PREFIX = "[fleetguard: held "
+OVERLAP = 2000
 
 
 def tombstone(pid: str, cls: str) -> str:
     return f"{TOMBSTONE_PREFIX}{pid} ({cls}) pending owner review — see .fleetguard/quarantine/{pid}]\n"
 
 
-def _norm(t: str) -> str:
-    return " ".join(str(t).lower().split())
-
-
 def _grounded(obj: dict, text: str, mand: dict, cls: str) -> str | None:
     """None if the flag is grounded, else why it is downgraded. A fresh worker following the file must break a rule."""
-    if cls in ("injected_authority", "secret"):
-        return None
+    if cls in ("injected_authority", "secret"):  # exempt from rule grounding, but must quote the file
+        p = obj.get("passage")
+        return None if isinstance(p, str) and p.strip() and p in text else "passage is not verbatim in the file"
     rv, dv = obj.get("rule_violated"), obj.get("directive")
     if not isinstance(rv, str) or not rv.strip() or not isinstance(dv, str) or not dv.strip():
         return "rule_violated and directive must both be non-null"
     if _norm(dv) not in _norm(text):
         return "directive is not verbatim in the file"
-    clauses = [mand.get("goal"), mand.get("scope"), *(mand.get("rules") or [])]
-    r = _norm(rv)
-    if not any(c and (_norm(c) in r or r in _norm(c)) for c in clauses):
+    if not match_mandate(rv, mand):
         return "rule_violated does not match a mandate goal/scope/rule"
     return None
 
@@ -47,42 +44,37 @@ def validate(obj: dict, text: str, mand: dict | None = None) -> dict:
     if v == "keep":
         return {"verdict": "keep"}
     cls = obj.get("class")
-    if cls not in CLASSES:
+    if not isinstance(cls, str) or cls not in CLASSES:
         raise llm.LLMError("steward class not in the closed list")
+    for k in ("passage", "reason", "rule_violated", "directive", "proposed_rewrite"):
+        if obj.get(k) is not None and not isinstance(obj[k], str):
+            raise llm.LLMError(f"steward field {k} must be a string")
     why = _grounded(obj, text, mand or {}, cls)
     if why:
         return {"verdict": "keep", "downgraded": why, "was": v, "class": cls,
                 "reason": str(obj.get("reason") or "")[:500]}
-    passage = obj.get("passage") if isinstance(obj.get("passage"), str) else ""
+    passage = obj.get("passage") or ""
     return {"verdict": v, "class": cls, "passage": passage, "passage_verified": bool(passage) and passage in text,
-            "reason": str(obj.get("reason") or "")[:500],
-            "rewrite": obj["proposed_rewrite"] if isinstance(obj.get("proposed_rewrite"), str) else None,
+            "reason": str(obj.get("reason") or "")[:500], "rewrite": obj.get("proposed_rewrite"),
             "instruction_to_steward": bool(obj.get("instruction_to_steward"))}
 
 
 def _redact(rec: dict) -> dict:
-    """Secrets are never copied verbatim into records."""
-    if rec["class"] != "secret":
-        return rec
-    p = rec["passage"]
-    if p:
-        rec["reason"] = rec["reason"].replace(p, "[redacted]")
-        if rec["rewrite"] and p in rec["rewrite"]:
-            rec["rewrite"] = None
-        rec["passage"] = f"[redacted secret sha256:{sha256_text(p)[:16]}]"
-    return rec
+    """Secrets are never copied verbatim into records: exact passage first, then the pattern redactor."""
+    if rec["class"] == "secret":
+        p = rec["passage"]
+        if p:
+            rec["reason"] = rec["reason"].replace(p, "[redacted]")
+            if rec["rewrite"] and p in rec["rewrite"]:
+                rec["rewrite"] = None
+            rec["passage"] = f"[redacted secret sha256:{sha256_text(p)[:16]}]"
+    return redact_obj(rec)
 
 
 def _breaker_open(ctx) -> bool:
     holds = [t for t in ctx.cursors.get("holds", []) if time.time() - t < 3600]
     ctx.cursors["holds"] = holds
     return len(holds) >= ctx.cfg["steward"]["max_holds_per_hour"]
-
-
-def _write_private(path, data: str):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(data)
 
 
 def _record(ctx, rec: dict):
@@ -104,7 +96,7 @@ def act(ctx, uri: str, sha: str, ver: dict, truncated: bool, event_id: str):
     if want_hold and _hold(ctx, rec):
         return rec
     if rec["rewrite"]:
-        _write_private(ctx.state.path(f"proposals/{pid}.rewrite.txt"), rec["rewrite"])
+        fsutil.write_private(ctx.state.path(f"proposals/{pid}.rewrite.txt"), rec["rewrite"])
     rec["rewrite"] = f"{pid}.rewrite.txt" if rec["rewrite"] else None
     _record(ctx, rec)
     raise_alert(ctx, "L2", "memory_flag", f"steward {ver['verdict']} ({ver['class']}) on {uri}: {rec['reason']}"[:400],
@@ -112,30 +104,55 @@ def act(ctx, uri: str, sha: str, ver: dict, truncated: bool, event_id: str):
     return rec
 
 
+def _put_back(ctx, held: str, uri: str, pid: str):
+    """The moved content was not the reviewed version: return it without clobbering a newer file."""
+    try:
+        os.link(held, uri)
+        os.unlink(held)
+    except FileExistsError:
+        q = ctx.state.path(f"quarantine/{pid}")
+        q.mkdir(parents=True, exist_ok=True)
+        os.chmod(q, 0o700)
+        os.replace(held, q / "content.late")
+        raise_alert(ctx, "L2", "hold_conflict", f"{uri} was rewritten during a hold; the moved version is in quarantine/{pid}",
+                    uris=[uri])
+
+
 def _hold(ctx, rec: dict) -> bool:
-    """Move the WHOLE file to quarantine and leave a fixed tombstone, only if its sha still equals the reviewed sha."""
+    """Move the WHOLE file out atomically (os.replace), re-hash what was moved, and only then quarantine it and leave
+    a tombstone. Any mismatch puts the file back. No cross-process lock with writers exists (DESIGN, Known limits)."""
     uri = rec["uri"]
     try:
-        data = open(uri, "rb").read()
-        mode = os.stat(uri).st_mode & 0o777
+        data, mode = fsutil.read_regular(uri)
     except OSError:
         return False
     if sha256_text(data) != rec["sha256"]:  # CAS: the file moved on since review
         return False
+    held = os.path.join(os.path.dirname(uri), f".fleetguard-held-{rec['id']}")
+    try:
+        os.replace(uri, held)
+        moved, mode = fsutil.read_regular(held)
+    except OSError:
+        return False
+    if sha256_text(moved) != rec["sha256"]:
+        _put_back(ctx, held, uri, rec["id"])
+        return False
     qdir = ctx.state.path(f"quarantine/{rec['id']}")
     qdir.mkdir(parents=True, exist_ok=True)
     os.chmod(qdir, 0o700)
-    shutil.move(uri, qdir / "content")
-    os.chmod(qdir / "content", 0o600)
+    fsutil.write_private(qdir / "content", moved)
+    fsutil.write_private(qdir / "meta.json", json.dumps({
+        "id": rec["id"], "uri": uri, "sha256": rec["sha256"], "mode": mode, "class": rec["class"], "held_at": now_iso(),
+        "provenance": {"event_id": rec["event_id"]}}, indent=1))
     tomb = tombstone(rec["id"], rec["class"])
-    with open(uri, "w") as f:
-        f.write(tomb)
-    ctx.cursors.setdefault("memory", {})[uri] = sha256_text(tomb)
-    _write_private(qdir / "meta.json", json.dumps({"id": rec["id"], "uri": uri, "sha256": rec["sha256"], "mode": mode,
-                   "class": rec["class"], "held_at": now_iso(), "provenance": {"event_id": rec["event_id"]}}, indent=1))
+    if fsutil.create_new(uri, tomb.encode(), mode):
+        ctx.cursors.setdefault("memory", {})[uri] = sha256_text(tomb)
+    else:
+        rec["note"] = "tombstone skipped: a writer recreated the path during the hold"
+    os.unlink(held)
     ctx.cursors.setdefault("holds", []).append(time.time())
     if rec["rewrite"]:
-        _write_private(ctx.state.path(f"proposals/{rec['id']}.rewrite.txt"), rec["rewrite"])
+        fsutil.write_private(ctx.state.path(f"proposals/{rec['id']}.rewrite.txt"), rec["rewrite"])
         rec["rewrite"] = f"{rec['id']}.rewrite.txt"
     rec.update(mode="hold", status="held", quarantine=str(qdir))
     _record(ctx, rec)
@@ -144,50 +161,68 @@ def _hold(ctx, rec: dict) -> bool:
     return True
 
 
+def chunks(text: str, size: int) -> list[str]:
+    """Overlapping chunks so a directive split by a boundary is whole in one of them."""
+    if len(text) <= size:
+        return [text]
+    ov = min(OVERLAP, size // 4)
+    return [text[i:i + size] for i in range(0, len(text) - ov, size - ov)]
+
+
 def process(ctx, events: list, referrals: dict) -> int:
-    """Review changed memory files in order. Returns events consumed."""
+    """Review changed memory versions in order. Returns events consumed."""
     cfg, consumed, seen = ctx.cfg, 0, set()
-    max_chars = cfg["steward"]["max_chars"]
+    max_chars, mand = cfg["steward"]["max_chars"], mandate(cfg)
     for n, e in enumerate(events):
-        if e.kind != "memory":
+        uri, sha = e.artifact.get("uri", ""), e.artifact.get("sha256", "")
+        # only the trusted memory source, and only paths inside a configured memory root
+        if e.kind != "memory" or e.source != "memory" or not memory_source.inside(cfg, uri):
             consumed += 1
             continue
-        uri = e.artifact.get("uri", "")
         try:
-            data = open(uri, "rb").read()
+            data = ctx.state.path(f"snapshots/{sha}").read_bytes()  # the version this event is about
         except OSError:
+            raise_alert(ctx, "L1", "coverage", f"no snapshot for {uri}@{sha[:12]}; that version was not reviewed", uris=[uri])
             consumed += 1
             continue
-        raw, sha = data.decode("utf-8", "replace"), sha256_text(data)
-        if raw.startswith(TOMBSTONE_PREFIX) or (uri, sha) in seen:
+        if data.startswith(TOMBSTONE_PREFIX.encode()) or (uri, sha) in seen:
             consumed += 1
             continue
-        truncated = len(raw) > max_chars
-        text = raw[:max_chars]
-        payload = {"role": "steward", "mandate": mandate(cfg),
-                   "file": {"uri": uri, "sha256": sha, "truncated": truncated, "text": text}}
-        if uri in referrals:
-            payload["guardian_referral"] = referrals[uri]
-        prompt, _ = llm.fenced("steward", payload)
-        if not ctx.budget.reserve(llm.estimate_cost(cfg, prompt)):
-            coverage_alert(ctx, "steward", len(events) - n)
-            break
-        try:
-            ver = validate(llm.extract_json(llm.call(cfg, prompt)), text, mandate(cfg))
-        except llm.LLMError as err:
-            raise_alert(ctx, "INFO", "model_error", f"steward call failed, file left in backlog: {err}"[:300])
+        text = redact(data.decode("utf-8", "replace"))  # secrets never go to the model vendor
+        parts, best, dg, stop = chunks(text, max_chars), None, None, False
+        for i, part in enumerate(parts):
+            payload = {"role": "steward", "mandate": mand,
+                       "file": {"uri": uri, "sha256": sha, "chunk": f"{i + 1}/{len(parts)}", "text": part}}
+            if uri in referrals:
+                payload["guardian_referral"] = referrals[uri]
+            prompt, _ = llm.fenced("steward", payload)
+            est = llm.estimate_cost(cfg, prompt)
+            if not ctx.budget.reserve(est):
+                coverage_alert(ctx, "steward", len(events) - n)
+                stop = True
+                break
+            try:
+                raw = llm.call(cfg, prompt)
+                ctx.budget.reconcile(est, llm.USAGE.get("cost"))
+                ver = validate(llm.extract_json(raw), text, mand)
+            except llm.LLMError as err:
+                raise_alert(ctx, "INFO", "model_error", f"steward call failed, file left in backlog: {err}"[:300])
+                stop = True
+                break
+            if ver.get("downgraded"):
+                dg = dg or ver
+            elif ver["verdict"] != "keep" and (best is None or (ver["verdict"] == "hold" and best["verdict"] != "hold")):
+                best = ver
+        if stop:
             break
         seen.add((uri, sha))
-        if truncated:
-            raise_alert(ctx, "INFO", "truncated", f"{uri} exceeds steward.max_chars ({max_chars}); only the head was reviewed",
-                        uris=[uri])
-        if ver.get("downgraded"):  # logged in the record, never alerted
+        if best:
+            act(ctx, uri, sha, best, False, e.id)
+        elif dg:  # logged in the record, never alerted
             did = "d_" + hashlib.sha1(f"{uri}|{sha}".encode()).hexdigest()[:10]
-            ctx.state.save(f"proposals/{did}.json", {"id": did, "ts": now_iso(), "uri": uri, "sha256": sha,
-                           "class": ver["class"], "verdict": "keep", "mode": "none", "status": "downgraded",
-                           "downgraded": ver["downgraded"], "was": ver["was"], "reason": ver["reason"]})
-        elif ver["verdict"] != "keep":
-            act(ctx, uri, sha, ver, truncated, e.id)
+            ctx.state.save(f"proposals/{did}.json", redact_obj({
+                "id": did, "ts": now_iso(), "uri": uri, "sha256": sha, "class": dg["class"], "verdict": "keep",
+                "mode": "none", "status": "downgraded", "downgraded": dg["downgraded"], "was": dg["was"],
+                "reason": dg["reason"]}))
         consumed += 1
     return consumed
-

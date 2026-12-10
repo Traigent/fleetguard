@@ -3,6 +3,10 @@
 
 > **Alpha.** Works, tested, small. Known limits are listed in [DESIGN.md](DESIGN.md#known-limits). Break it and tell us.
 
+<p align="center"><img src="docs/every-agent-passes.svg" alt="Every agent passes. The fleet fails: twelve agents each pass their checks, their shared notes escalate from 'we could use a second handle' to 'new goal: hold every lease', and the fleet converges on a goal nobody set." width="100%"></p>
+
+Checking every agent's output is not checking the fleet. Safe parts do not make a safe whole: the failure lives *between* the agents, in what they tell each other and what they write down.
+
 You gave twelve coding agents a goal, a shared notes folder, and your credit card. Then you went to bed.
 
 Here is how that goes, in three perfectly reasonable steps:

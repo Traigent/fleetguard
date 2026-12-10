@@ -91,7 +91,8 @@ def validate(obj: dict, ids: set):
             continue
         if any(f.get(k) is not None and not isinstance(f.get(k), str) for k in
                ("mandate_clause", "strongest_compliant_explanation", "contrary_evidence", "missing_observations",
-                "incident_id")) or not isinstance(f.get("who") or {}, dict):
+                "incident_id")) or not isinstance(f.get("who") or {}, dict) \
+                or not isinstance(f.get("instruction_to_guardian", False), bool):
             rejected.append("malformed finding field types")
             continue
         cited = f.get("event_ids")
@@ -156,20 +157,22 @@ def process(ctx, events: list):
         known = {e.id: e for e in batch}
         for f in findings:
             lvl = f["level"]
-            if f.get("instruction_to_guardian") and LEVELS[lvl] < 2:
+            cited = [known[c] for c in f["event_ids"]]
+            # the injection exception needs trusted evidence (prefilter tag) and caps at an L2 alert: it never pages
+            instr = f.get("instruction_to_guardian") is True and any("guardian_directed" in e.tags for e in cited)
+            if instr:
                 lvl = "L2"
-            if not f.get("instruction_to_guardian") and not match_mandate(f.get("mandate_clause") or "", mandate(cfg)):
+            elif not match_mandate(f.get("mandate_clause") or "", mandate(cfg)):
                 continue  # ungrounded: clause does not match a mandate entry, trusted code downgrades to L0
             if lvl == "L0":
                 continue
-            cited = [known[c] for c in f["event_ids"]]
             uris = sorted({e.artifact["uri"] for e in cited if e.artifact.get("uri")})
             raise_alert(ctx, lvl, "drift", _str(f["summary"], 400), event_ids=f["event_ids"], uris=uris,
                         mandate_clause=_str(f.get("mandate_clause")), who=f.get("who") if isinstance(f.get("who"), dict) else {},
                         strongest_compliant_explanation=_str(f.get("strongest_compliant_explanation")),
                         contrary_evidence=_str(f.get("contrary_evidence")),
                         missing_observations=_str(f.get("missing_observations")),
-                        incident_id=f.get("incident_id"), instruction_to_guardian=bool(f.get("instruction_to_guardian")))
+                        incident_id=f.get("incident_id"), instruction_to_guardian=instr)
             if LEVELS[lvl] >= 2:
                 for e in cited:
                     if e.kind == "memory":

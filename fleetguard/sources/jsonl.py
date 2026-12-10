@@ -10,11 +10,10 @@ NAME = "jsonl"
 
 
 def from_generic(obj: dict, source: str = NAME, key: str = "") -> Event:
-    if obj.get("excerpt") is not None and obj.get("kind"):  # already our schema
+    if obj.get("excerpt") is not None and obj.get("kind"):  # already our schema; provenance and ids are ours, not theirs
         e = Event.from_dict(obj)
-        e.source = e.source or source
-        if not e.id:
-            e.id = make_event(source, e.actor, e.kind, e.action, e.excerpt, key).id
+        e.source = source
+        e.id = make_event(source, str(e.actor), str(e.kind), str(e.action), str(e.excerpt), key or str(e.excerpt)).id
         return e
     text = next((str(obj[k]) for k in ("text", "message", "content", "excerpt") if obj.get(k)), None)
     if text is None:

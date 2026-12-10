@@ -63,7 +63,7 @@ def poll(cfg, cursors, sample=False):
     today = date.today().isoformat()
     if spend.get("day") != today:
         spend.update(day=today, usd=0.0)
-    events, seen_msgs = [], set()
+    events, seen = [], cursors.setdefault("seen_msgs", {})
     paths = files(sc["glob"])
     if sample:
         paths = sorted(paths, key=lambda p: -__import__("os").path.getmtime(p))[:3]
@@ -73,7 +73,12 @@ def poll(cfg, cursors, sample=False):
             msg = obj.get("message")
             if obj.get("type") == "assistant" and isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
                 mid = msg.get("id") or obj.get("uuid")
-                if mid not in seen_msgs and not sample:
-                    seen_msgs.add(mid)
-                    spend["usd"] += usage_cost(msg["usage"], cfg["fleet_prices"])
+                c = usage_cost(msg["usage"], cfg["fleet_prices"])
+                prev = seen.get(mid, 0.0)  # count a message once, plus later growth of its usage; persisted across polls
+                if not sample:
+                    spend["usd"] += max(0.0, c - prev)
+                    seen.pop(mid, None)
+                    seen[mid] = max(c, prev)
+                    while len(seen) > 50_000:
+                        del seen[next(iter(seen))]
     return events

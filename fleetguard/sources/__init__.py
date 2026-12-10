@@ -19,8 +19,8 @@ def tail(cursors: dict, src: str, path: str, start: str = "end", sample: bool = 
     off = offsets.get(path)
     if sample:
         off = max(0, size - 65536)
-    elif off is None:
-        off = size if start == "end" else 0
+    elif off is None:  # "end" applies only to files present at first-ever enrollment of this source
+        off = size if (start == "end" and src not in cursors.get("enrolled", {})) else 0
     if off > size:
         off = 0
     with open(path, "rb") as f:

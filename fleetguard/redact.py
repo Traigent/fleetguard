@@ -35,7 +35,7 @@ def redact(text: str) -> str:
     return _BLOB.sub(_blob, text)
 
 
-def redact_obj(o, skip=("sha256", "prev_sha256", "id", "uri")):
+def redact_obj(o, skip=("sha256", "prev_sha256", "id")):
     if isinstance(o, str):
         return redact(o)
     if isinstance(o, list):

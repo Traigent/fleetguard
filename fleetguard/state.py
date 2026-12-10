@@ -38,6 +38,21 @@ class State:
         with os.fdopen(fd, "a") as f:
             f.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
+    def read_snapshot(self, sha: str):
+        """Exact content of a memory snapshot, or None. Confined to snapshots/, hash-shaped names, no symlink following."""
+        import re
+        from . import fsutil
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            return None
+        base = os.path.realpath(self.root / "snapshots")
+        path = os.path.join(base, sha)
+        if os.path.realpath(path) != path:
+            return None
+        try:
+            return fsutil.read_regular(path)[0]
+        except OSError:
+            return None
+
     def read_jsonl(self, name: str) -> list:
         out = []
         try:

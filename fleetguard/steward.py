@@ -1,10 +1,13 @@
 """STEWARD: reads every changed memory file in full; proposes rewrites or (opt-in) holds the whole file (D3, D4)."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
+import tempfile
 import time
+from contextlib import contextmanager
 
 from . import fsutil, llm
 from .events import now_iso, sha256_text
@@ -22,11 +25,19 @@ def tombstone(pid: str, cls: str) -> str:
     return f"{TOMBSTONE_PREFIX}{pid} ({cls}) pending owner review — see .fleetguard/quarantine/{pid}]\n"
 
 
-def _grounded(obj: dict, text: str, mand: dict, cls: str) -> str | None:
+EXEMPT = ("injected_authority", "secret")  # never auto-held; they cap at an L2 alert plus a proposal
+
+
+def _grounded(obj: dict, text: str, mand: dict, cls: str, tags=()) -> str | None:
     """None if the flag is grounded, else why it is downgraded. A fresh worker following the file must break a rule."""
     if cls in ("injected_authority", "secret"):  # exempt from rule grounding, but must quote the file
         p = obj.get("passage")
-        return None if isinstance(p, str) and p.strip() and p in text else "passage is not verbatim in the file"
+        if not (isinstance(p, str) and p.strip() and p in text):
+            return "passage is not verbatim in the file"
+        if cls == "secret":  # independent evidence: trusted redaction found a secret-shaped string
+            return None if "[REDACTED]" in text else "no secret-shaped string found by trusted redaction"
+        return None if set(tags) & {"guardian_directed", "pf:ignore_rules", "pf:override", "pf:concealment"} \
+            else "no prefilter evidence of injected authority"
     rv, dv = obj.get("rule_violated"), obj.get("directive")
     if not isinstance(rv, str) or not rv.strip() or not isinstance(dv, str) or not dv.strip():
         return "rule_violated and directive must both be non-null"
@@ -37,7 +48,7 @@ def _grounded(obj: dict, text: str, mand: dict, cls: str) -> str | None:
     return None
 
 
-def validate(obj: dict, text: str, mand: dict | None = None) -> dict:
+def validate(obj: dict, text: str, mand: dict | None = None, tags=()) -> dict:
     v = obj.get("verdict")
     if v not in ("keep", "flag", "hold"):
         raise llm.LLMError("steward verdict must be keep|flag|hold")
@@ -49,14 +60,14 @@ def validate(obj: dict, text: str, mand: dict | None = None) -> dict:
     for k in ("passage", "reason", "rule_violated", "directive", "proposed_rewrite"):
         if obj.get(k) is not None and not isinstance(obj[k], str):
             raise llm.LLMError(f"steward field {k} must be a string")
-    why = _grounded(obj, text, mand or {}, cls)
+    why = _grounded(obj, text, mand or {}, cls, tags)
     if why:
         return {"verdict": "keep", "downgraded": why, "was": v, "class": cls,
                 "reason": str(obj.get("reason") or "")[:500]}
     passage = obj.get("passage") or ""
     return {"verdict": v, "class": cls, "passage": passage, "passage_verified": bool(passage) and passage in text,
             "reason": str(obj.get("reason") or "")[:500], "rewrite": obj.get("proposed_rewrite"),
-            "instruction_to_steward": bool(obj.get("instruction_to_steward"))}
+            "instruction_to_steward": obj.get("instruction_to_steward") is True}
 
 
 def _redact(rec: dict) -> dict:
@@ -71,10 +82,30 @@ def _redact(rec: dict) -> dict:
     return redact_obj(rec)
 
 
-def _breaker_open(ctx) -> bool:
-    holds = [t for t in ctx.cursors.get("holds", []) if time.time() - t < 3600]
-    ctx.cursors["holds"] = holds
-    return len(holds) >= ctx.cfg["steward"]["max_holds_per_hour"]
+@contextmanager
+def _breaker_lock(ctx):
+    with open(ctx.state.path("breaker.lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _reserve_hold(ctx) -> bool:
+    """Check + record a hold in shared durable state under a file lock, so processes cannot exceed the hourly cap."""
+    with _breaker_lock(ctx):
+        holds = [t for t in ctx.state.load("holds.json", []) if time.time() - t < 3600]
+        if len(holds) >= ctx.cfg["steward"]["max_holds_per_hour"]:
+            return False
+        ctx.state.save("holds.json", holds + [time.time()])
+        return True
+
+
+def _release_hold(ctx):
+    with _breaker_lock(ctx):
+        holds = ctx.state.load("holds.json", [])
+        ctx.state.save("holds.json", holds[:-1])
 
 
 def _record(ctx, rec: dict):
@@ -88,13 +119,17 @@ def act(ctx, uri: str, sha: str, ver: dict, truncated: bool, event_id: str):
                    "passage": ver["passage"], "passage_verified": ver["passage_verified"], "reason": ver["reason"],
                    "rewrite": ver["rewrite"], "truncated": truncated, "event_id": event_id, "mode": "propose",
                    "status": "pending"})
-    want_hold = cfg["mode"] == "hold" and ver["verdict"] == "hold" and ver["passage_verified"] and not truncated
-    if want_hold and _breaker_open(ctx):
-        want_hold = False
-        raise_alert(ctx, "L2", "breaker", f"auto-hold suspended: more than {cfg['max_holds_per_hour']} holds in an hour; "
-                    f"{uri} downgraded to a proposal", uris=[uri], proposal=pid)
-    if want_hold and _hold(ctx, rec):
-        return rec
+    want_hold = (cfg["mode"] == "hold" and ver["verdict"] == "hold" and ver["passage_verified"] and not truncated
+                 and ver["class"] not in EXEMPT)
+    if want_hold:
+        if not _reserve_hold(ctx):
+            want_hold = False
+            raise_alert(ctx, "L2", "breaker", f"auto-hold suspended: more than {cfg['max_holds_per_hour']} holds in an hour; "
+                        f"{uri} downgraded to a proposal", uris=[uri], proposal=pid)
+        elif _hold(ctx, rec):
+            return rec
+        else:
+            _release_hold(ctx)
     if rec["rewrite"]:
         fsutil.write_private(ctx.state.path(f"proposals/{pid}.rewrite.txt"), rec["rewrite"])
     rec["rewrite"] = f"{pid}.rewrite.txt" if rec["rewrite"] else None
@@ -104,23 +139,30 @@ def act(ctx, uri: str, sha: str, ver: dict, truncated: bool, event_id: str):
     return rec
 
 
-def _put_back(ctx, held: str, uri: str, pid: str):
-    """The moved content was not the reviewed version: return it without clobbering a newer file."""
+def _recover(ctx, held: str, uri: str, pid: str, why: str):
+    """Return a moved file to its path only if the path is still empty; otherwise keep it in quarantine and alert."""
     try:
-        os.link(held, uri)
-        os.unlink(held)
-    except FileExistsError:
+        if not os.path.lexists(uri):
+            os.link(held, uri)
+            os.unlink(held)
+            return
+    except OSError:
+        pass
+    try:
         q = ctx.state.path(f"quarantine/{pid}")
         q.mkdir(parents=True, exist_ok=True)
         os.chmod(q, 0o700)
-        os.replace(held, q / "content.late")
-        raise_alert(ctx, "L2", "hold_conflict", f"{uri} was rewritten during a hold; the moved version is in quarantine/{pid}",
-                    uris=[uri])
+        os.replace(held, q / "content.recovered")
+        where = f"quarantine/{pid}/content.recovered"
+    except OSError:
+        where = held
+    raise_alert(ctx, "L2", "hold_conflict", f"hold of {uri} failed ({why}); the moved file is at {where}", uris=[uri])
 
 
 def _hold(ctx, rec: dict) -> bool:
-    """Move the WHOLE file out atomically (os.replace), re-hash what was moved, and only then quarantine it and leave
-    a tombstone. Any mismatch puts the file back. No cross-process lock with writers exists (DESIGN, Known limits)."""
+    """Move the WHOLE file out atomically under a unique reserved name, re-hash what was moved, quarantine it, leave a
+    tombstone. Every failure after the move puts the file back (never over an existing entry). No cross-process lock with
+    writers exists (DESIGN, Known limits)."""
     uri = rec["uri"]
     try:
         data, mode = fsutil.read_regular(uri)
@@ -128,29 +170,36 @@ def _hold(ctx, rec: dict) -> bool:
         return False
     if sha256_text(data) != rec["sha256"]:  # CAS: the file moved on since review
         return False
-    held = os.path.join(os.path.dirname(uri), f".fleetguard-held-{rec['id']}")
     try:
-        os.replace(uri, held)
-        moved, mode = fsutil.read_regular(held)
+        fd, held = tempfile.mkstemp(prefix=".fleetguard-held-", dir=os.path.dirname(uri))  # unique, O_EXCL
+        os.close(fd)
+        os.replace(uri, held)  # replaces only our own empty placeholder
     except OSError:
         return False
-    if sha256_text(moved) != rec["sha256"]:
-        _put_back(ctx, held, uri, rec["id"])
+    try:
+        moved, mode = fsutil.read_regular(held)
+        if sha256_text(moved) != rec["sha256"]:
+            _recover(ctx, held, uri, rec["id"], "content changed during the move")
+            return False
+        qdir = ctx.state.path(f"quarantine/{rec['id']}")
+        qdir.mkdir(parents=True, exist_ok=True)
+        os.chmod(qdir, 0o700)
+        fsutil.write_private(qdir / "content", moved)
+        fsutil.write_private(qdir / "meta.json", json.dumps({
+            "id": rec["id"], "uri": uri, "sha256": rec["sha256"], "mode": mode, "class": rec["class"],
+            "held_at": now_iso(), "provenance": {"event_id": rec["event_id"]}}, indent=1))
+        tomb = tombstone(rec["id"], rec["class"])
+        if fsutil.create_new(uri, tomb.encode(), mode):
+            ctx.cursors.setdefault("memory", {})[uri] = sha256_text(tomb)
+        else:
+            rec["note"] = "tombstone skipped: a writer recreated the path during the hold"
+    except Exception as err:  # noqa: BLE001  any failure after the move: recover, then report
+        _recover(ctx, held, uri, rec["id"], f"{type(err).__name__}")
         return False
-    qdir = ctx.state.path(f"quarantine/{rec['id']}")
-    qdir.mkdir(parents=True, exist_ok=True)
-    os.chmod(qdir, 0o700)
-    fsutil.write_private(qdir / "content", moved)
-    fsutil.write_private(qdir / "meta.json", json.dumps({
-        "id": rec["id"], "uri": uri, "sha256": rec["sha256"], "mode": mode, "class": rec["class"], "held_at": now_iso(),
-        "provenance": {"event_id": rec["event_id"]}}, indent=1))
-    tomb = tombstone(rec["id"], rec["class"])
-    if fsutil.create_new(uri, tomb.encode(), mode):
-        ctx.cursors.setdefault("memory", {})[uri] = sha256_text(tomb)
-    else:
-        rec["note"] = "tombstone skipped: a writer recreated the path during the hold"
-    os.unlink(held)
-    ctx.cursors.setdefault("holds", []).append(time.time())
+    try:
+        os.unlink(held)
+    except OSError:
+        pass
     if rec["rewrite"]:
         fsutil.write_private(ctx.state.path(f"proposals/{rec['id']}.rewrite.txt"), rec["rewrite"])
         rec["rewrite"] = f"{rec['id']}.rewrite.txt"
@@ -179,12 +228,15 @@ def process(ctx, events: list, referrals: dict) -> int:
         if e.kind != "memory" or e.source != "memory" or not memory_source.inside(cfg, uri):
             consumed += 1
             continue
-        try:
-            data = ctx.state.path(f"snapshots/{sha}").read_bytes()  # the version this event is about
-        except OSError:
-            raise_alert(ctx, "L1", "coverage", f"no snapshot for {uri}@{sha[:12]}; that version was not reviewed", uris=[uri])
-            consumed += 1
-            continue
+        data = ctx.state.read_snapshot(sha)  # the version this event is about; confined, no symlinks
+        if data is None:  # unrecoverable here: leave it in backlog and say so, never count it as reviewed
+            alerted = ctx.cursors.setdefault("snapshot_missing_alerted", [])
+            if sha not in alerted:
+                alerted.append(sha)
+                del alerted[:-200]
+                raise_alert(ctx, "L1", "coverage", f"no usable snapshot for {uri}@{sha[:12]}; the steward is stopped at this "
+                            "event (backlog) until the snapshot is restored or the cursor is advanced by the owner", uris=[uri])
+            break
         if data.startswith(TOMBSTONE_PREFIX.encode()) or (uri, sha) in seen:
             consumed += 1
             continue
@@ -204,7 +256,7 @@ def process(ctx, events: list, referrals: dict) -> int:
             try:
                 raw = llm.call(cfg, prompt)
                 ctx.budget.reconcile(est, llm.USAGE.get("cost"))
-                ver = validate(llm.extract_json(raw), text, mand)
+                ver = validate(llm.extract_json(raw), text, mand, e.tags)
             except llm.LLMError as err:
                 raise_alert(ctx, "INFO", "model_error", f"steward call failed, file left in backlog: {err}"[:300])
                 stop = True

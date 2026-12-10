@@ -92,3 +92,6 @@ be costlier relative to spend, which is why D7's hard cap exists.
 * **Budget is an estimate.** See D7. Providers that report no usage are never reconciled.
 * **`check` cannot see the fleet's identity.** It verifies group/other write bits only; processes running as your own
   user can still edit the config and state.
+* **Exact snapshots retain whatever the memory file contained.** That includes any key a worker pasted into a watched
+  file. They are owner-only (0600) and are never sent to a model or written into alerts unredacted, but they are not
+  redacted at rest. Redaction of paths: a memory path that looks like a secret is skipped and reported, not stored.

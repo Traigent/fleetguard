@@ -9,6 +9,7 @@ import os
 
 from .. import fsutil
 from ..events import compact_text, make_event, sha256_text
+from ..redact import redact
 from . import files, note, source_cfg
 
 NAME = "memory"
@@ -52,6 +53,9 @@ def poll(cfg, cursors, sample=False):
             except OSError:
                 note(cursors, NAME, "skipped_symlink_or_non_regular")
                 continue
+            if redact(p) != p:  # a path that looks like a secret must not be persisted in events or alerts
+                note(cursors, NAME, "skipped_secret_like_path")
+                continue
             h = sha256_text(data)
             prev = shas.get(p)
             if prev == h:
@@ -60,7 +64,7 @@ def poll(cfg, cursors, sample=False):
                 snaps.mkdir(mode=0o700, parents=True, exist_ok=True)
                 fsutil.write_private(snaps / h, data)
             events.append(make_event(NAME, "memory-store", "memory", "inventory" if prev is None else "changed",
-                                     compact_text(data.decode("utf-8", "replace")), h, subject=p,
+                                     compact_text(data.decode("utf-8", "replace")), f"{p}@{h}", subject=p,
                                      artifact={"uri": p, "sha256": h, "prev_sha256": prev}))
             if not sample:
                 shas[p] = h

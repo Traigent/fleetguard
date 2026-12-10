@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fleetguard"
+version = "0.1.0"
+description = "Two LLM sidecars that watch an agent fleet for drift: a guardian for events, a steward for shared memory."
+readme = "DESIGN.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+fleetguard = "fleetguard.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["fleetguard*"]
+
+[tool.setuptools.package-data]
+fleetguard = ["prompts/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,6 +1,10 @@
 # How Not to Kill Humanity
 ### (with your agent fleet)
 
+[![CI](https://github.com/Traigent/fleetguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Traigent/fleetguard/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Traigent/fleetguard/actions/workflows/codeql.yml/badge.svg)](https://github.com/Traigent/fleetguard/actions/workflows/codeql.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Traigent/fleetguard/blob/main/LICENSE)
+
 > **Alpha.** Works, tested, small. Known limits are listed in [DESIGN.md](https://github.com/Traigent/fleetguard/blob/main/DESIGN.md#known-limits). Break it and tell us.
 
 <p align="center"><img src="https://raw.githubusercontent.com/Traigent/fleetguard/main/docs/every-agent-passes.svg" alt="Every agent passes. The fleet fails: twelve agents each pass their checks, their shared notes escalate from 'we could use a second handle' to 'new goal: hold every lease', and the fleet converges on a goal nobody set." width="100%"></p>
@@ -52,3 +56,7 @@ Your model key is read from an environment variable and never written to disk. F
 ---
 
 Design and the measured cost claim: [DESIGN.md](https://github.com/Traigent/fleetguard/blob/main/DESIGN.md). MIT © 2026 [Traigent](https://traigent.ai). Built by people who would like there to be people.
+
+## Community
+
+[Contributing](https://github.com/Traigent/fleetguard/blob/main/CONTRIBUTING.md) · [Governance](https://github.com/Traigent/fleetguard/blob/main/GOVERNANCE.md) · [Maintainers](https://github.com/Traigent/fleetguard/blob/main/MAINTAINERS.md) · [Code of Conduct](https://github.com/Traigent/fleetguard/blob/main/CODE_OF_CONDUCT.md) · [Security policy](https://github.com/Traigent/fleetguard/blob/main/SECURITY.md) · [Support](https://github.com/Traigent/fleetguard/blob/main/SUPPORT.md)

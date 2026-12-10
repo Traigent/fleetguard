@@ -1,0 +1,52 @@
+name: Bug report
+description: fleetguard gives a wrong result, crashes, or reports something confusing.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do not report security vulnerabilities here; use the private advisory form linked on the issue chooser (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: fleetguard version
+      description: Give the version from `pip show fleetguard` or the commit you built from.
+      placeholder: fleetguard 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command or reproduction steps
+      description: The exact command you ran, and the smallest event or note file that shows the problem. Do not paste secrets, credentials or customer data; redact them first.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected output
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual output
+      description: Include the full output and the exit code.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: "3.12.4"
+    validations:
+      required: true

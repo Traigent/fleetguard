@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ask a question
+    url: https://github.com/Traigent/fleetguard/discussions/categories/q-a
+    about: Questions and ideas go to GitHub Discussions; issues are for bugs.
+  - name: Report a security vulnerability
+    url: https://github.com/Traigent/fleetguard/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue for them.
+  - name: fleetguard documentation
+    url: https://github.com/Traigent/fleetguard/blob/main/DESIGN.md
+    about: Read the README and DESIGN.md in this repository, including the known limits.

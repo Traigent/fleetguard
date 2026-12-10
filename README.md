@@ -39,6 +39,8 @@ fleetguard init --memory ./notes        # writes fleetguard.toml: your goal, rul
 fleetguard drill && fleetguard run
 ```
 
+Your model key is read from an environment variable and never written to disk. Fleet text is redacted for common secret shapes, but `.fleetguard/` keeps exact copies of your watched notes, so protect it like the notes themselves (and keep secrets out of shared memory, obviously).
+
 `drill` plants the fake order and confirms it's caught. `run` watches until you stop it. Alerts go to `.fleetguard/alerts.jsonl` and to any command you set as `on_alert` (Slack, pager, or your own pause script).
 
 ---

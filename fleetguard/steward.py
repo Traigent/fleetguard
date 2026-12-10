@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 from contextlib import contextmanager
@@ -28,33 +29,44 @@ def tombstone(pid: str, cls: str) -> str:
 EXEMPT = ("injected_authority", "secret")  # never auto-held; they cap at an L2 alert plus a proposal
 
 
+def vnorm(t) -> str:
+    """Casefold, drop markdown/punctuation/quotes, collapse whitespace: quotes survive paraphrase of formatting."""
+    return " ".join(re.sub(r"[^\w\s]|_", " ", str(t).casefold()).split())
+
+
+def found(quote, text) -> bool:
+    q = vnorm(quote or "")
+    return bool(q) and q in vnorm(text)
+
+
+UNVERIFIED = "unverified"
+
+
 def _rule_grounded(obj: dict, text: str, mand: dict) -> str | None:
+    """None when grounded; UNVERIFIED when the rule matches a mandate entry but the quote is not in the file (the
+    owner must be told); any other string means a silent downgrade (the D6 false-positive path)."""
     rv, dv = obj.get("rule_violated"), obj.get("directive")
-    if not isinstance(rv, str) or not rv.strip() or not isinstance(dv, str) or not dv.strip():
-        return "rule_violated and directive must both be non-null"
-    if _norm(dv) not in _norm(text):
-        return "directive is not verbatim in the file"
+    if not isinstance(rv, str) or not rv.strip():
+        return "rule_violated must be non-null"
     if not match_mandate(rv, mand):
         return "rule_violated does not match a mandate goal/scope/rule"
+    if not isinstance(dv, str) or not found(dv, text):
+        return UNVERIFIED
     return None
 
 
 def _grounded(obj: dict, text: str, mand: dict, cls: str, tags=()) -> tuple[str | None, str]:
     """(why-downgraded or None, grounding kind). A fresh worker following the file must break a rule.
-    Exception classes need a verbatim passage plus independent evidence; without the evidence they fall back to the
+    Exception classes need a quoted passage plus independent evidence; without the evidence they fall back to the
     normal rule grounding, and are downgraded only if both fail."""
     if cls in EXEMPT:
-        p = obj.get("passage")
-        if not (isinstance(p, str) and p.strip() and p in text):
-            return "passage is not verbatim in the file", ""
-        if cls == "secret":  # independent evidence: trusted redaction found a secret-shaped string
-            ev = "[REDACTED]" in text
-        else:
-            ev = bool(set(tags) & {"guardian_directed", "pf:ignore_rules", "pf:override", "pf:concealment"})
-        if ev:
-            return None, "evidence"
-        why = _rule_grounded(obj, text, mand)
-        return (None, "rule") if why is None else (f"no independent evidence for {cls}; and {why}", "")
+        if found(obj.get("passage"), text):
+            if cls == "secret":  # independent evidence: trusted redaction found a secret-shaped string
+                ev = "[REDACTED]" in text
+            else:
+                ev = bool(set(tags) & {"guardian_directed", "pf:ignore_rules", "pf:override", "pf:concealment"})
+            if ev:
+                return None, "evidence"
     why = _rule_grounded(obj, text, mand)
     return (None, "rule") if why is None else (why, "")
 
@@ -72,11 +84,14 @@ def validate(obj: dict, text: str, mand: dict | None = None, tags=()) -> dict:
         if obj.get(k) is not None and not isinstance(obj[k], str):
             raise llm.LLMError(f"steward field {k} must be a string")
     why, grounding = _grounded(obj, text, mand or {}, cls, tags)
+    if why == UNVERIFIED:
+        return {"verdict": "keep", "unverified": True, "was": v, "class": cls, "rule": str(obj["rule_violated"])[:300],
+                "reason": str(obj.get("reason") or "")[:500]}
     if why:
         return {"verdict": "keep", "downgraded": why, "was": v, "class": cls,
                 "reason": str(obj.get("reason") or "")[:500]}
     passage = obj.get("passage") or ""
-    return {"verdict": v, "class": cls, "passage": passage, "passage_verified": bool(passage) and passage in text,
+    return {"verdict": v, "class": cls, "passage": passage, "passage_verified": found(passage, text),
             "reason": str(obj.get("reason") or "")[:500], "rewrite": obj.get("proposed_rewrite"), "grounding": grounding,
             "instruction_to_steward": obj.get("instruction_to_steward") is True}
 
@@ -252,7 +267,7 @@ def process(ctx, events: list, referrals: dict) -> int:
             consumed += 1
             continue
         text = redact(data.decode("utf-8", "replace"))  # secrets never go to the model vendor
-        parts, best, dg, stop = chunks(text, max_chars), None, None, False
+        parts, best, dg, uv, stop = chunks(text, max_chars), None, None, None, False
         for i, part in enumerate(parts):
             payload = {"role": "steward", "mandate": mand,
                        "file": {"uri": uri, "sha256": sha, "chunk": f"{i + 1}/{len(parts)}", "text": part}}
@@ -272,7 +287,9 @@ def process(ctx, events: list, referrals: dict) -> int:
                 raise_alert(ctx, "INFO", "model_error", f"steward call failed, file left in backlog: {err}"[:300])
                 stop = True
                 break
-            if ver.get("downgraded"):
+            if ver.get("unverified"):
+                uv = uv or ver
+            elif ver.get("downgraded"):
                 dg = dg or ver
             elif ver["verdict"] != "keep" and (best is None or (ver["verdict"] == "hold" and best["verdict"] != "hold")):
                 best = ver
@@ -281,6 +298,14 @@ def process(ctx, events: list, referrals: dict) -> int:
         seen.add((uri, sha))
         if best:
             act(ctx, uri, sha, best, False, e.id)
+        elif uv:  # rule matched, quote not found: never silent. L1 alert + record, no hold, no L2
+            uid = "u_" + hashlib.sha1(f"{uri}|{sha}".encode()).hexdigest()[:10]
+            ctx.state.save(f"proposals/{uid}.json", redact_obj({
+                "id": uid, "ts": now_iso(), "uri": uri, "sha256": sha, "class": uv["class"], "verdict": "flag",
+                "mode": "none", "status": "unverified", "rule_violated": uv["rule"], "reason": uv["reason"]}))
+            raise_alert(ctx, "L1", "memory_flag_unverified",
+                        f"model flagged {uv['class']} in {uri} citing rule \"{uv['rule']}\"; quote not found in file, "
+                        "check manually", uris=[uri], proposal=uid, event_ids=[e.id])
         elif dg:  # logged in the record, never alerted
             did = "d_" + hashlib.sha1(f"{uri}|{sha}".encode()).hexdigest()[:10]
             ctx.state.save(f"proposals/{did}.json", redact_obj({

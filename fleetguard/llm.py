@@ -54,7 +54,9 @@ def call(cfg, prompt: str) -> str:
     t = m["timeout"]
     USAGE.clear()
     if b == "claude-cli":
-        return _run(["claude", "-p", "--model", m["model"], "--tools", "", "--no-session-persistence"], prompt, t)
+        with tempfile.TemporaryDirectory(prefix="fleetguard-claude-") as empty:  # no project CLAUDE.md can reach the model
+            return _run(["claude", "-p", "--model", m["model"], "--tools", "", "--no-session-persistence"], prompt, t,
+                        cwd=empty)
     if b == "codex-cli":
         # EXPERIMENTAL: fresh empty cwd, no MCP servers, read-only sandbox; tools are not provably disabled.
         with tempfile.TemporaryDirectory(prefix="fleetguard-codex-") as empty:

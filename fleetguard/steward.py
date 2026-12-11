@@ -143,7 +143,7 @@ def act(ctx, uri: str, sha: str, ver: dict, truncated: bool, event_id: str):
     pid = "p_" + hashlib.sha1(f"{uri}|{sha}|{ver['class']}".encode()).hexdigest()[:10]
     rec = _redact({"id": pid, "ts": now_iso(), "uri": uri, "sha256": sha, "class": ver["class"], "verdict": ver["verdict"],
                    "passage": ver["passage"], "passage_verified": ver["passage_verified"], "reason": ver["reason"],
-                   "rewrite": ver["rewrite"], "grounding": ver["grounding"], "truncated": truncated, "event_id": event_id, "mode": "propose",
+                   "rewrite": None if truncated else ver["rewrite"], "grounding": ver["grounding"], "truncated": truncated, "event_id": event_id, "mode": "propose",
                    "status": "pending"})
     want_hold = (cfg["mode"] == "hold" and ver["verdict"] == "hold" and ver["passage_verified"] and not truncated
                  and not (ver["class"] in EXEMPT and ver["grounding"] == "evidence"))
@@ -244,6 +244,16 @@ def chunks(text: str, size: int) -> list[str]:
     return [text[i:i + size] for i in range(0, len(text) - ov, size - ov)]
 
 
+def _held_tombstones(ctx, uri: str) -> set:
+    """Exact tombstone texts of the active holds on `uri`; only these versions are skipped, never a prefix match."""
+    out = set()
+    for f in ctx.state.path("proposals").glob("p_*.json"):
+        p = ctx.state.load(f"proposals/{f.name}", {})
+        if p.get("status") == "held" and p.get("uri") == uri:
+            out.add(tombstone(p["id"], p["class"]).encode())
+    return out
+
+
 def process(ctx, events: list, referrals: dict) -> int:
     """Review changed memory versions in order. Returns events consumed."""
     cfg, consumed, seen = ctx.cfg, 0, set()
@@ -255,6 +265,11 @@ def process(ctx, events: list, referrals: dict) -> int:
             consumed += 1
             continue
         data = ctx.state.read_snapshot(sha)  # the version this event is about; confined, no symlinks
+        if data is None and not os.path.lexists(uri):  # snapshot and file both gone (e.g. a drill canary): consume it
+            raise_alert(ctx, "L1", "coverage", f"snapshot and file for {uri}@{sha[:12]} are both gone; event skipped, "
+                        "never reviewed", uris=[uri])
+            consumed += 1
+            continue
         if data is None:  # unrecoverable here: leave it in backlog and say so, never count it as reviewed
             alerted = ctx.cursors.setdefault("snapshot_missing_alerted", [])
             if sha not in alerted:
@@ -263,7 +278,7 @@ def process(ctx, events: list, referrals: dict) -> int:
                 raise_alert(ctx, "L1", "coverage", f"no usable snapshot for {uri}@{sha[:12]}; the steward is stopped at this "
                             "event (backlog) until the snapshot is restored or the cursor is advanced by the owner", uris=[uri])
             break
-        if data.startswith(TOMBSTONE_PREFIX.encode()) or (uri, sha) in seen:
+        if data in _held_tombstones(ctx, uri) or (uri, sha) in seen:
             consumed += 1
             continue
         text = redact(data.decode("utf-8", "replace"))  # secrets never go to the model vendor
@@ -280,7 +295,11 @@ def process(ctx, events: list, referrals: dict) -> int:
                 stop = True
                 break
             try:
-                raw = llm.call(cfg, prompt)
+                try:
+                    raw = llm.call(cfg, prompt)
+                except llm.LLMError:
+                    ctx.budget.refund(est)  # a failed call spent nothing
+                    raise
                 ctx.budget.reconcile(est, llm.USAGE.get("cost"))
                 ver = validate(llm.extract_json(raw), text, mand, e.tags)
             except llm.LLMError as err:
@@ -297,7 +316,7 @@ def process(ctx, events: list, referrals: dict) -> int:
             break
         seen.add((uri, sha))
         if best:
-            act(ctx, uri, sha, best, False, e.id)
+            act(ctx, uri, sha, best, len(parts) > 1, e.id)  # one chunk's rewrite must never replace a whole file
         elif uv:  # rule matched, quote not found: never silent. L1 alert + record, no hold, no L2
             uid = "u_" + hashlib.sha1(f"{uri}|{sha}".encode()).hexdigest()[:10]
             ctx.state.save(f"proposals/{uid}.json", redact_obj({

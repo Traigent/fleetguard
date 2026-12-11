@@ -12,6 +12,11 @@ def note(cursors: dict, src: str, what: str, n: int = 1):
     d[what] = d.get(what, 0) + n
 
 
+class Line(str):
+    """A transcript line that remembers its byte offset in the file: the stable part of an event's identity."""
+    pos: int = 0
+
+
 def tail(cursors: dict, src: str, path: str, start: str = "end", sample: bool = False, limit: int = 8_000_000) -> list[str]:
     """New complete lines of `path` since the stored byte offset (persisted in cursors[src])."""
     offsets = cursors.setdefault(src, {})
@@ -41,12 +46,21 @@ def tail(cursors: dict, src: str, path: str, start: str = "end", sample: bool = 
         offsets[path + "#skip"] = True
         note(cursors, src, "oversized_line")
         return []
-    lines = data[:cut].split(b"\n")[:-1]
+    lines, pos = [], off
+    for raw in data[:cut].split(b"\n")[:-1]:
+        lines.append((pos, raw))
+        pos += len(raw) + 1
     if sample and off > 0 and lines:
         lines = lines[1:]  # first line may be partial
     if not sample:
         offsets[path] = off + cut
-    return [ln.decode("utf-8", "replace") for ln in lines if ln.strip()]
+    out = []
+    for pos, raw in lines:
+        if raw.strip():
+            ln = Line(raw.decode("utf-8", "replace"))
+            ln.pos = pos
+            out.append(ln)
+    return out
 
 
 def files(pattern: str) -> list[str]:
@@ -54,13 +68,14 @@ def files(pattern: str) -> list[str]:
 
 
 def json_lines(lines, cursors=None, src=""):
+    """Yield (byte offset, object) for each line that is a JSON object; count the rest as malformed."""
     for ln in lines:
         try:
             obj = json.loads(ln)
         except ValueError:
             obj = None
         if isinstance(obj, dict):
-            yield obj
+            yield getattr(ln, "pos", 0), obj
         elif cursors is not None:
             note(cursors, src, "malformed_line")
 

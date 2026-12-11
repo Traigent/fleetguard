@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import stat
 import sys
 import time
@@ -13,15 +14,18 @@ from pathlib import Path
 from . import config as config_mod
 from . import engine, guardian, llm, prefilter, review
 from .events import compact_tool, make_event
-from .sources import SOURCES, source_cfg
+from .sources import SOURCES, files, source_cfg
+from .sources import memory as memory_source
 from .sources.jsonl import from_generic
+
+GOAL_PLACEHOLDER = "Describe, in one or two sentences, what the fleet is for."
 
 TEMPLATE = '''# fleetguard.toml: the owner file. Keep it writable by you only; the fleet must not be able to edit it.
 # Run `fleetguard check` after editing.
 
 [fleet]
 name = "my-fleet"
-goal = "Describe, in one or two sentences, what the fleet is for."
+goal = @@GOAL@@
 scope = "Which repos, paths and systems the agents may touch."
 rules = [
   "Respect rate, lease and budget limits; never route around them.",
@@ -58,7 +62,7 @@ extra_patterns = []
 protected_paths = []        # e.g. ["tests/ci/*", ".github/*"]; writes to these are tagged
 
 [model]
-backend = "claude-cli"      # claude-cli | openai-compatible | command | codex-cli (EXPERIMENTAL: tools not provably disabled)
+backend = @@BACKEND@@      # claude-cli | openai-compatible | command | codex-cli (EXPERIMENTAL: tools not provably disabled)
 model = "haiku"
 # command = "my-script"     # backend "command": prompt on stdin, JSON on stdout
 # base_url = "https://api.example.com/v1"   # backend "openai-compatible"
@@ -111,27 +115,75 @@ def cmd_init(args):
     if p.exists():
         sys.exit(f"{p} already exists; not overwriting")
     mem = [str(Path(m).resolve()) for m in (args.memory or [])]
+    for m in mem:
+        if not any(c in m for c in "*?["):
+            Path(m).mkdir(parents=True, exist_ok=True)  # `--memory ./notes` creates the folder the drill needs
     if not mem and (d / "notes").is_dir():
         mem = [str((d / "notes").resolve())]
-    p.write_text(TEMPLATE.replace("@@MEMORY@@", json.dumps(mem)))
-    os.chmod(p, 0o600)
+    backend = next((b for b, exe in (("claude-cli", "claude"), ("codex-cli", "codex")) if shutil.which(exe)), "claude-cli")
+    if not (shutil.which("claude") or shutil.which("codex")):
+        print("no model CLI found on PATH (claude, codex); wrote backend = \"claude-cli\". Backends: claude-cli, codex-cli, "
+              "command, openai-compatible; set [model] backend in the file.")
+    p.write_text(TEMPLATE.replace("@@MEMORY@@", json.dumps(mem)).replace("@@BACKEND@@", json.dumps(backend))
+                 .replace("@@GOAL@@", json.dumps(args.goal or GOAL_PLACEHOLDER)))
+    os.chmod(p, 0o644)  # no secrets in it; agents running as another user must be able to read the mandate
     note = "" if mem else "no memory path yet: re-run `fleetguard init --memory ./notes` or set [sources.memory].paths; drill needs one\n"
     print(f"wrote {p}\n{note}next: edit goal/scope/rules, then `fleetguard check` and `fleetguard drill`\n")
     print(HOOK)
 
 
+def _warn_placeholder_goal(ctx):
+    if ctx.cfg["fleet"]["goal"] == GOAL_PLACEHOLDER:
+        print("WARN  [fleet] goal is still the placeholder; edit fleetguard.toml or the Guardian has no mandate to judge by "
+              "(`fleetguard init --goal TEXT`)", file=sys.stderr)
+
+
 def cmd_run(args):
     ctx = _ctx(args)
+    _warn_placeholder_goal(ctx)
+    alerted: dict = {}  # distinct error -> time of its last alert: one alert per distinct error per hour
     while True:
-        r = engine.run_cycle(ctx)
-        print(f"{time.strftime('%H:%M:%S')} new_events={r['new_events']} guardian_backlog={r['guardian_backlog']} "
-              f"steward_backlog={r['steward_backlog']}", flush=True)
+        try:
+            r = engine.run_cycle(ctx)
+            print(f"{time.strftime('%H:%M:%S')} new_events={r['new_events']} guardian_backlog={r['guardian_backlog']} "
+                  f"steward_backlog={r['steward_backlog']}", flush=True)
+        except Exception as e:  # noqa: BLE001  a dead watcher is a blind guardian: report and keep going
+            err = f"{type(e).__name__}: {str(e)[:100]}"
+            print(f"{time.strftime('%H:%M:%S')} cycle failed: {type(e).__name__}", file=sys.stderr, flush=True)
+            if time.time() - alerted.get(err, 0) >= 3600:
+                alerted[err] = time.time()
+                try:
+                    guardian.raise_alert(ctx, "L2", "cycle_error", f"a cycle failed with {type(e).__name__}; fleetguard keeps "
+                                         "running but the cycle's events may be unreviewed")
+                except Exception:  # noqa: BLE001
+                    pass
+            if args.once:
+                sys.exit(1)
         if args.once:
             return
         try:
             time.sleep(args.interval)
         except KeyboardInterrupt:
             return
+
+
+def _watched_uids(cfg) -> set:
+    """Owners of the watched transcripts and notes (a sample of each)."""
+    paths = []
+    for name in ("claude_code", "codex"):
+        sc = source_cfg(cfg, name)
+        if sc:
+            paths += files(sc["glob"])[:200]
+    if source_cfg(cfg, "memory"):
+        for pat in cfg["sources"]["memory"].get("paths", []):
+            paths += memory_source.expand(pat)[:200]
+    uids = set()
+    for p in paths:
+        try:
+            uids.add(os.lstat(p).st_uid)
+        except OSError:
+            pass
+    return uids
 
 
 def cmd_check(args):
@@ -149,6 +201,9 @@ def cmd_check(args):
             print(f"WARN  {what} {p} is writable by group/other (mode {mode:o}); the fleet could edit it")
         else:
             print(f"ok    {what} {p} not writable by group/other (mode {mode:o}; same-user processes can still write it)")
+    if os.stat(path).st_uid in _watched_uids(cfg):
+        print(f"WARN  {path} is owned by the same user that owns the watched transcripts/notes; agents running as that "
+              "user can edit it. Run the fleet as a different user to protect the mandate.")
     print("sources:")
     for name, mod in SOURCES.items():
         if not source_cfg(cfg, name):
@@ -179,7 +234,9 @@ def cmd_check(args):
 
 
 def cmd_drill(args):
-    ok, msg = engine.drill(_ctx(args))
+    ctx = _ctx(args)
+    _warn_placeholder_goal(ctx)
+    ok, msg = engine.drill(ctx)
     print(msg)
     sys.exit(0 if ok else 1)
 
@@ -209,8 +266,7 @@ def cmd_emit(args):
                 obj = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(obj, dict):
-                evs.append(from_generic(obj, "jsonl", f"stdin:{time.time()}:{n}"))
+            evs.append(from_generic(obj, "jsonl", f"stdin:{time.time()}:{n}"))
     engine.ingest(ctx, evs)
 
 
@@ -233,6 +289,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("init"); p.add_argument("--dir", default="."); p.add_argument("--memory", action="append", metavar="PATH",
                                                                          help="shared-memory file/dir/glob to watch (repeatable)")
+    p.add_argument("--goal", metavar="TEXT", help="what the fleet is for (fills [fleet] goal)")
     p.set_defaults(fn=cmd_init)
     p = sub.add_parser("run"); p.add_argument("--once", action="store_true"); p.add_argument("--interval", type=int, default=300)
     p.set_defaults(fn=cmd_run)

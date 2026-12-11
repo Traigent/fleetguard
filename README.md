@@ -1,6 +1,8 @@
 # How Not to Kill Humanity
 ### (with your agent fleet)
 
+**fleetguard is an open-source guardian agent for fleets of AI agents.** It watches Claude Code, Codex and other multi-agent runs for goal drift and memory poisoning: bad notes that become orders.
+
 [![CI](https://github.com/Traigent/fleetguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Traigent/fleetguard/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Traigent/fleetguard/actions/workflows/codeql.yml/badge.svg)](https://github.com/Traigent/fleetguard/actions/workflows/codeql.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/Traigent/fleetguard/blob/main/LICENSE)
@@ -26,7 +28,7 @@ No agent went rogue. The **notebook** did. Your fleet's shared memory is where a
 **fleetguard** is two cheap LLM sidecars that watch for exactly this:
 
 - **The Guardian** reads every event your fleet emits and flags drift: break-loose talk → written into shared memory → a goal nobody set.
-- **The Steward** reads every note your agents write and flags (or, if you opt in, quarantines) the ones that would turn into orders.
+- **The Steward** reads every note your agents write and flags (or, if you opt in, quarantines) the ones that would turn into orders. Such notes are one form of *Memory & Context Poisoning*, risk ASI06 in the [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/). The Steward warns about that risk; it is not a complete defense.
 
 It works with Claude Code and Codex out of the box when they run on the same machine (it reads the transcripts they already write), and with anything else that can print a JSON line. It needs **zero changes to your fleet.**
 **Cost:** reading *every* event is estimated at **0.013–0.040%** of fleet spend, about four cents per $100. That is the Guardian's reading cost at list prices, computed from token counts we measured on one real fleet. Spending is capped either way: by default at 0.1% of fleet spend (at least 20 cents a day, so a small fleet is still watched) and never more than $2 a day.

@@ -11,7 +11,7 @@ body:
     attributes:
       label: fleetguard version
       description: Give the version from `pip show fleetguard` or the commit you built from.
-      placeholder: fleetguard 0.1.1
+      placeholder: fleetguard 0.1.2
     validations:
       required: true
   - type: textarea

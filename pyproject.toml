@@ -4,14 +4,32 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "traigent-fleetguard"
-version = "0.1.1"
-description = "Two LLM sidecars that watch an agent fleet for drift: a guardian for events, a steward for shared memory."
+version = "0.1.2"
+description = "Guardian agent for AI agent fleets: watches Claude Code, Codex and other multi-agent runs for goal drift and memory poisoning."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Traigent" }]
-keywords = ["agents", "ai-safety", "claude-code", "codex", "multi-agent", "llm"]
+keywords = [
+    "guardian-agent", "ai-agents", "agent-fleet", "multi-agent", "coding-agents",
+    "claude-code", "codex", "ai-safety", "agent-safety", "agent-security",
+    "agent-monitoring", "agent-observability", "agent-governance",
+    "agent-memory", "memory-poisoning", "prompt-injection",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: System :: Monitoring",
+]
 dependencies = []
 
 [project.optional-dependencies]

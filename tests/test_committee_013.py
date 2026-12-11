@@ -219,3 +219,50 @@ def test_fix7_drill_fires_no_hooks_and_leaves_incidents_cursors_and_backlog(make
     assert json.dumps(ctx.cursors, sort_keys=True) == before[2]
     assert alerts(ctx, "memory_flag") or alerts(ctx)  # alerts are still recorded
     engine.run_cycle(ctx)  # the real cycle still sees the pending note, and the hook works outside the drill
+
+
+# round 2 -- A: one state-writer lock ----------------------------------------------------------------------------------
+def test_roundA_drill_fails_without_touching_state_while_a_writer_holds_the_lock(make):
+    import fcntl
+    ctx, _ = make()
+    engine.ingest(ctx, [msg("pending")])
+    before = ctx.state.path("events.jsonl").read_bytes()
+    with open(ctx.state.path("state.lock"), "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        ok, out = engine.drill(ctx)
+    assert not ok and "run cycle is in progress; try again" in out
+    assert ctx.state.path("events.jsonl").read_bytes() == before
+    assert engine.drill(ctx)[0]  # lock released: the drill runs
+
+
+def test_roundA_run_cycle_waits_for_the_lock_and_releases_it(make):
+    import fcntl
+    import threading
+    ctx, _ = make()
+    done = threading.Event()
+    f = open(ctx.state.path("state.lock"), "a")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    t = threading.Thread(target=lambda: (engine.run_cycle(ctx, only=[]), done.set()))
+    t.start()
+    assert not done.wait(0.4)  # blocked on the held lock
+    fcntl.flock(f, fcntl.LOCK_UN)
+    t.join(10)
+    assert done.is_set()
+    with open(ctx.state.path("state.lock"), "a") as g:  # released afterwards
+        fcntl.flock(g, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    f.close()
+
+
+# round 2 -- B: prompt allows ledger ids -------------------------------------------------------------------------------
+def test_roundB_guardian_prompt_allows_incident_ledger_ids():
+    rule = next(ln for ln in llm.prompt_text("guardian").splitlines() if ln.startswith("- `event_ids`"))
+    assert "incident_ledger" in rule and "at least one id from `events`" in rule
+
+
+# round 2 -- C: claude ignores the user's own settings -----------------------------------------------------------------
+def test_roundC_claude_argv_excludes_user_settings(monkeypatch):
+    seen = []
+    monkeypatch.setattr(llm, "_run", lambda argv, prompt, t, shell=False, cwd=None: seen.append(argv) or '{"result": "{}"}')
+    llm.call({"model": {"backend": "claude-cli", "model": "haiku", "timeout": 5}}, "p")
+    i = seen[0].index("--setting-sources")
+    assert seen[0][i + 1] == ""

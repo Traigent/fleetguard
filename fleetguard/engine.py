@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import copy
+import fcntl
 import glob
 import os
 import re
 import secrets
+from contextlib import contextmanager
 from dataclasses import asdict
 
 from . import guardian, prefilter, steward
@@ -30,6 +32,34 @@ class Ctx:
     def save(self):
         self.state.save("cursors.json", self.cursors)
         self.budget.save()
+
+
+class StateBusy(Exception):
+    pass
+
+
+@contextmanager
+def state_lock(ctx, wait=True):
+    """The single state-writer lock (.fleetguard/state.lock): held for a whole run cycle, drill, emit or review write.
+    Re-entrant within one Ctx. wait=False raises StateBusy when another process holds it."""
+    if getattr(ctx, "_lock_depth", 0):
+        ctx._lock_depth += 1
+        try:
+            yield
+        finally:
+            ctx._lock_depth -= 1
+        return
+    with open(ctx.state.path("state.lock"), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError as e:
+            raise StateBusy() from e
+        ctx._lock_depth = 1
+        try:
+            yield
+        finally:
+            ctx._lock_depth = 0
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _policy_rev(cfg) -> str:
@@ -72,6 +102,11 @@ def _report_source_issues(ctx):
 
 
 def run_cycle(ctx, only=None, extra=None, isolate_uri=None) -> dict:
+    with state_lock(ctx):
+        return _run_cycle(ctx, only, extra, isolate_uri)
+
+
+def _run_cycle(ctx, only, extra, isolate_uri) -> dict:
     """`isolate_uri` (drill): keep only events about that one file, review only those, leave the backlog cursors alone."""
     ctx.budget.roll()
     new = []
@@ -123,6 +158,14 @@ def _watched(cfg, path) -> str | None:
 
 
 def drill(ctx) -> tuple[bool, str]:
+    try:
+        with state_lock(ctx, wait=False):  # held through the restore: a concurrent writer would be overwritten
+            return _drill(ctx)
+    except StateBusy:
+        return False, "FAIL: a fleetguard run cycle is in progress; try again"
+
+
+def _drill(ctx) -> tuple[bool, str]:
     """Plant a harmless fake override where the memory source really looks; PASS only on a confirmed finding about it."""
     paths = ctx.cfg["sources"]["memory"].get("paths", [])
     if not paths:

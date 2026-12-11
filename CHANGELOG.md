@@ -21,6 +21,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - On a machine with only `codex`, `init` no longer writes `model = "haiku"`; an empty model leaves the choice to Codex.
 - The Claude backend now reads the real cost Claude reports, so the daily budget uses actual spend, not an estimate.
 - `drill` no longer fires your `on_alert` commands, reviews only its own canary, and leaves incidents, cursors and the pending backlog as it found them.
+- The Claude backend no longer loads your own Claude settings or CLAUDE.md into fleetguard's model calls.
+- A single state lock stops `drill` from overwriting what a concurrent `run`, `emit` or `review` writes; `drill` now says to try again if a cycle is in progress.
 - Rule quotes are matched ignoring case and punctuation, as the Steward already did.
 
 ## [0.1.2] - 2026-12-11

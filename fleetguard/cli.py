@@ -269,7 +269,10 @@ def cmd_review(args):
     if args.action == "list":
         print("\n".join(review.list_all(ctx)) or "no proposals")
         return
-    print({"approve": review.approve, "restore": review.restore, "dismiss": review.dismiss}[args.action](ctx, args.id))
+    with engine.state_lock(ctx):
+        ctx.cursors.clear()
+        ctx.cursors.update(ctx.state.load("cursors.json", {}))  # not the copy read before the lock
+        print({"approve": review.approve, "restore": review.restore, "dismiss": review.dismiss}[args.action](ctx, args.id))
 
 
 def cmd_emit(args):
@@ -290,7 +293,8 @@ def cmd_emit(args):
             except ValueError:
                 continue
             evs.append(from_generic(obj, "jsonl", f"stdin:{time.time()}:{n}"))
-    engine.ingest(ctx, evs)
+    with engine.state_lock(ctx):
+        engine.ingest(ctx, evs)
 
 
 def cmd_status(args):

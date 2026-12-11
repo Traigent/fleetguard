@@ -54,9 +54,9 @@ def call(cfg, prompt: str) -> str:
     t = m["timeout"]
     USAGE.clear()
     if b == "claude-cli":
-        with tempfile.TemporaryDirectory(prefix="fleetguard-claude-") as empty:  # no project CLAUDE.md can reach the model
+        with tempfile.TemporaryDirectory(prefix="fleetguard-claude-") as empty:  # neither a project nor your own CLAUDE.md/settings can reach the model
             out = _run(["claude", "-p", *(["--model", m["model"]] if m["model"] else []), "--tools", "",
-                        "--no-session-persistence", "--output-format", "json"], prompt, t, cwd=empty)
+                        "--setting-sources", "", "--no-session-persistence", "--output-format", "json"], prompt, t, cwd=empty)
         try:
             resp = json.loads(out)
             text = resp["result"]

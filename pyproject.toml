@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "traigent-fleetguard"
-version = "0.1.2"
+version = "0.1.3"
 description = "Guardian agent for AI agent fleets: watches Claude Code, Codex and other multi-agent runs for goal drift and memory poisoning."
 readme = "README.md"
 requires-python = ">=3.11"

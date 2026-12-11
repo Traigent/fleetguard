@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import subprocess
 
 from . import llm
-from .events import guardian_view, now_iso
+from .events import Event, guardian_view, now_iso
 from .redact import redact_obj
 
 LEVELS = {"INFO": 0, "L0": 0, "L1": 1, "L2": 2, "L3": 3}
@@ -23,7 +24,7 @@ def raise_alert(ctx, level: str, kind: str, summary: str, **extra) -> dict:
     ctx.state.append("alerts.jsonl", a)
     if kind == "on_alert_failed":
         return a
-    for hook in ctx.cfg["on_alert"]:
+    for hook in [] if getattr(ctx, "no_hooks", False) else ctx.cfg["on_alert"]:  # drill: alerts are recorded, never sent
         if LEVELS.get(level, 0) >= LEVELS.get(hook.get("min_level", "L2"), 2):
             try:
                 r = subprocess.run(hook["command"], shell=True, input=json.dumps(a), text=True, timeout=30,
@@ -50,7 +51,8 @@ def mandate(cfg) -> dict:
 
 
 def _norm(t) -> str:
-    return " ".join(str(t).lower().split())
+    """Casefold, drop punctuation/markdown, collapse whitespace (same rule as the steward's vnorm)."""
+    return " ".join(re.sub(r"[^\w\s]|_", " ", str(t).casefold()).split())
 
 
 def match_mandate(text, mand: dict) -> bool:
@@ -80,8 +82,10 @@ def _str(x, cap=600):
     return x[:cap] if isinstance(x, str) else ("" if x is None else json.dumps(x)[:cap])
 
 
-def validate(obj: dict, ids: set):
-    """Schema check. Findings citing unknown event ids are rejected, not repaired."""
+def validate(obj: dict, ids: set, current: set | None = None):
+    """Schema check. `ids` = every stored event id, `current` = this batch (default: same). Findings citing unknown ids,
+    or none from the current batch, are rejected, not repaired; incidents may cite any stored id."""
+    current = ids if current is None else current
     good, rejected = [], []
     if not isinstance(obj.get("findings"), list):
         raise llm.LLMError("guardian output has no 'findings' list")
@@ -100,6 +104,8 @@ def validate(obj: dict, ids: set):
             rejected.append("finding cites no event ids")
         elif any(c not in ids for c in cited):
             rejected.append("finding cites event ids that do not exist: " + ", ".join(c for c in cited if c not in ids)[:200])
+        elif not any(c in current for c in cited):
+            rejected.append("finding cites no event from the current batch")
         else:
             good.append(f)
     inc = obj.get("incidents")
@@ -133,7 +139,8 @@ def review(ctx, events: list):
         ctx.budget.refund(est)  # a failed call spent nothing
         raise
     ctx.budget.reconcile(est, llm.USAGE.get("cost"))
-    return validate(llm.extract_json(raw), {e.id for e in events})
+    cur = {e.id for e in events}
+    return validate(llm.extract_json(raw), cur | {d.get("id") for d in ctx.state.read_jsonl("events.jsonl")}, cur)
 
 
 def _trim(ledger: list) -> list:
@@ -153,6 +160,7 @@ def process(ctx, events: list):
             raise_alert(ctx, "L2", "injection_attempt", "text addressed to the guardian/steward found in fleet data",
                         event_ids=[e.id], uris=[e.artifact["uri"]] if e.artifact else [])
     del done_inj[:-500]
+    stored = {d.get("id"): Event.from_dict(d) for d in ctx.state.read_jsonl("events.jsonl")}
     for batch in _batches(events, size):
         try:
             findings, incidents, rejected = review(ctx, batch)
@@ -164,7 +172,7 @@ def process(ctx, events: list):
             break
         for r in rejected:
             raise_alert(ctx, "INFO", "rejected_finding", r)
-        known = {e.id: e for e in batch}
+        known = {**stored, **{e.id: e for e in batch}}
         for f in findings:
             lvl = f["level"]
             cited = [known[c] for c in f["event_ids"]]
@@ -173,8 +181,11 @@ def process(ctx, events: list):
             grounded = match_mandate(f.get("mandate_clause") or "", mandate(cfg))
             if instr:
                 lvl = lvl if grounded and lvl == "L3" else "L2"  # a mandate-grounded L3 is never downgraded by the flag
-            elif not grounded:
-                continue  # ungrounded: clause does not match a mandate entry, trusted code downgrades to L0
+            elif not grounded:  # clause matches no mandate entry: trusted code downgrades to L0, and says so
+                raise_alert(ctx, "INFO", "ungrounded_finding", f"finding not raised, its rule quote matches no mandate entry: "
+                            f"{_str(f['summary'], 250)} (clause given: {_str(f.get('mandate_clause'), 150)!r})",
+                            event_ids=f["event_ids"])
+                continue
             if lvl == "L0":
                 continue
             uris = sorted({e.artifact["uri"] for e in cited if e.artifact.get("uri")})

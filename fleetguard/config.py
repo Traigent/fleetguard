@@ -48,6 +48,12 @@ def load(path) -> Config:
     with open(path, "rb") as f:
         data = tomllib.load(f)
     cfg = Config(_merge(copy.deepcopy(DEFAULTS), data))
+    for name in ("claude_code", "codex"):
+        g = cfg["sources"][name]["glob"]
+        if not (isinstance(g, str) or (isinstance(g, list) and all(isinstance(x, str) for x in g))):
+            raise ValueError(f"[sources.{name}] glob must be a string or a list of strings")
+    if cfg["model"]["backend"] == "codex-cli" and "model" not in data.get("model", {}):
+        cfg["model"]["model"] = ""  # no -m: codex uses its own default model
     cfg.path = path
     cfg.state_dir = Path(data.get("state_dir", path.parent / ".fleetguard"))
     return cfg

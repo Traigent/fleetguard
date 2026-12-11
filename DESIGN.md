@@ -91,7 +91,7 @@ be costlier relative to spend, which is why D7's hard cap exists.
   0700 directory) so holds and reviews have full fidelity; protect the state dir like the memory itself.
 * **`codex-cli` is experimental.** It runs in an empty temp dir with no MCP servers and a read-only sandbox, but its
   tools are not provably disabled. Prefer `claude-cli`, `openai-compatible` or `command`.
-* **Budget is an estimate.** See D7. Providers that report no usage are never reconciled.
+* **Budget is an estimate.** See D7. Providers that report no usage are never reconciled. The Claude backend reports its real cost and is reconciled.
 * **`check` cannot see the fleet's identity.** It verifies group/other write bits and WARNs when the config is owned by
   the same user that owns the watched transcripts or notes (agents running as that user can edit it); processes running
   as your own user can still edit the config and state. `fleetguard.toml` is written owner-only (0600) because it can hold an

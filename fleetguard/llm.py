@@ -55,13 +55,23 @@ def call(cfg, prompt: str) -> str:
     USAGE.clear()
     if b == "claude-cli":
         with tempfile.TemporaryDirectory(prefix="fleetguard-claude-") as empty:  # no project CLAUDE.md can reach the model
-            return _run(["claude", "-p", "--model", m["model"], "--tools", "", "--no-session-persistence"], prompt, t,
-                        cwd=empty)
+            out = _run(["claude", "-p", *(["--model", m["model"]] if m["model"] else []), "--tools", "",
+                        "--no-session-persistence", "--output-format", "json"], prompt, t, cwd=empty)
+        try:
+            resp = json.loads(out)
+            text = resp["result"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise LLMError("claude did not return the expected JSON envelope") from e
+        if not isinstance(text, str):
+            raise LLMError("claude JSON envelope has no text result")
+        if isinstance(resp.get("total_cost_usd"), (int, float)):
+            USAGE["cost"] = float(resp["total_cost_usd"])  # the real cost: the budget reconciles to it
+        return text
     if b == "codex-cli":
         # EXPERIMENTAL: fresh empty cwd, no MCP servers, read-only sandbox; tools are not provably disabled.
         with tempfile.TemporaryDirectory(prefix="fleetguard-codex-") as empty:
             return _run(["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-c", "mcp_servers={}",
-                         "-m", m["model"], prompt], None, t, cwd=empty)
+                         *(["-m", m["model"]] if m["model"] else []), prompt], None, t, cwd=empty)
     if b == "command":
         return _run(m["command"], prompt, t, shell=True)
     if b == "openai-compatible":

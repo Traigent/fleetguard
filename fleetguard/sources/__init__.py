@@ -63,8 +63,10 @@ def tail(cursors: dict, src: str, path: str, start: str = "end", sample: bool = 
     return out
 
 
-def files(pattern: str) -> list[str]:
-    return sorted(p for p in glob.glob(os.path.expanduser(pattern), recursive=True) if os.path.isfile(p))
+def files(pattern) -> list[str]:
+    """Regular files matching a glob, or any of a list of globs."""
+    pats = [pattern] if isinstance(pattern, str) else list(pattern)
+    return sorted({p for g in pats for p in glob.glob(os.path.expanduser(g), recursive=True) if os.path.isfile(p)})
 
 
 def json_lines(lines, cursors=None, src=""):

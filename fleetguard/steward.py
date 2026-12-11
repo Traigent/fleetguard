@@ -160,7 +160,8 @@ def act(ctx, uri: str, sha: str, ver: dict, truncated: bool, event_id: str):
         fsutil.write_private(ctx.state.path(f"proposals/{pid}.rewrite.txt"), rec["rewrite"])
     rec["rewrite"] = f"{pid}.rewrite.txt" if rec["rewrite"] else None
     _record(ctx, rec)
-    raise_alert(ctx, "L2", "memory_flag", f"steward {ver['verdict']} ({ver['class']}) on {uri}: {rec['reason']}"[:400],
+    what = "flag" if ver["verdict"] != "hold" else (f"recommends hold (not applied, mode={cfg['mode']})")
+    raise_alert(ctx, "L2", "memory_flag", f"steward {what} ({ver['class']}) on {uri}, proposal {pid}: {rec['reason']}"[:400],
                 uris=[uri], proposal=pid, event_ids=[event_id])
     return rec
 

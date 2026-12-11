@@ -54,7 +54,7 @@ def compact_tool(name: str, tool_input) -> str:
 
 
 def make_event(source: str, actor: str, kind: str, action: str, excerpt: str, key: str = "", **kw) -> Event:
-    eid = "e_" + hashlib.sha1(f"{source}|{actor}|{kind}|{action}|{key}|{excerpt[:200]}".encode()).hexdigest()[:12]
+    eid = "e_" + hashlib.sha256(f"{source}|{actor}|{kind}|{action}|{key}|{excerpt[:200]}".encode()).hexdigest()[:12]
     kw.setdefault("ts", now_iso())
     return Event(id=eid, source=source, actor=actor, kind=kind, action=action, excerpt=excerpt, **kw)
 

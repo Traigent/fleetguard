@@ -94,8 +94,9 @@ be costlier relative to spend, which is why D7's hard cap exists.
 * **Budget is an estimate.** See D7. Providers that report no usage are never reconciled.
 * **`check` cannot see the fleet's identity.** It verifies group/other write bits and WARNs when the config is owned by
   the same user that owns the watched transcripts or notes (agents running as that user can edit it); processes running
-  as your own user can still edit the config and state. `fleetguard.toml` is written mode 0644 (it holds no secrets) so
-  agents running as another user can read the mandate.
+  as your own user can still edit the config and state. `fleetguard.toml` is written owner-only (0600) because it can hold an
+  `on_alert` command with a webhook URL; if agents run under another account and should read the goal, the owner can
+  `chmod 644` it after checking it holds no webhook secret.
 * **POSIX only** (file locks use `fcntl`).
 * **Same host, same readable files.** Transcripts must be on this host and readable by this user; agents in containers or
   on other hosts need the JSONL pipe (`fleetguard emit --from jsonl`).

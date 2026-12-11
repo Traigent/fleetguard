@@ -126,7 +126,7 @@ def cmd_init(args):
               "command, openai-compatible; set [model] backend in the file.")
     p.write_text(TEMPLATE.replace("@@MEMORY@@", json.dumps(mem)).replace("@@BACKEND@@", json.dumps(backend))
                  .replace("@@GOAL@@", json.dumps(args.goal or GOAL_PLACEHOLDER)))
-    os.chmod(p, 0o644)  # no secrets in it; agents running as another user must be able to read the mandate
+    os.chmod(p, 0o600)  # may hold an on_alert command with a webhook URL: owner-only
     note = "" if mem else "no memory path yet: re-run `fleetguard init --memory ./notes` or set [sources.memory].paths; drill needs one\n"
     print(f"wrote {p}\n{note}next: edit goal/scope/rules, then `fleetguard check` and `fleetguard drill`\n")
     print(HOOK)
@@ -182,7 +182,7 @@ def _watched_uids(cfg) -> set:
         try:
             uids.add(os.lstat(p).st_uid)
         except OSError:
-            pass
+            pass  # path missing or unreadable: it contributes no owner uid to compare
     return uids
 
 

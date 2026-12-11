@@ -256,9 +256,9 @@ def test_item11_run_survives_failing_cycles_and_alerts_once(tmp_path, monkeypatc
 
 
 # 12 -- config mode and same-user warning ----------------------------------------------------------------------------
-def test_item12_init_writes_0644_and_check_warns_for_a_same_user_fleet(tmp_path, capsys):
+def test_item12_init_writes_0600_and_check_warns_for_a_same_user_fleet(tmp_path, capsys):
     cli.main(["init", "--dir", str(tmp_path / "i")])
-    assert stat.S_IMODE(os.stat(tmp_path / "i" / "fleetguard.toml").st_mode) == 0o644
+    assert stat.S_IMODE(os.stat(tmp_path / "i" / "fleetguard.toml").st_mode) == 0o600
     cfg, mem = write_cfg(tmp_path / "w") if (tmp_path / "w").mkdir() is None else None
     (mem / "n.md").write_text("a note\n")
     capsys.readouterr()

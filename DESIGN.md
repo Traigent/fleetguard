@@ -38,14 +38,14 @@ Two read-mostly sidecars on one append-only ledger, outside the fleet's trust bo
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **Read everything; no sampling.** Guardian reads 100% of compacted events (tool name + first 400 chars; text first 600). Steward reads 100% of changed memory **untruncated**. | Measured (below): full compacted read costs 0.013–0.040% of fleet spend. Both members withdrew sampling after seeing it. Sampling would drop the one early-warning message. |
+| D1 | **Read everything; no sampling.** Guardian reads 100% of compacted events (tool name + first 400 chars; text first 600). Steward reads 100% of changed memory **untruncated**. | Projected (below): a full compacted read costs 0.013–0.040% of fleet spend, guardian input only. Both members withdrew sampling after seeing it. Sampling would drop the one early-warning message. |
 | D2 | **Guardian flags only.** It holds no fleet credentials. Pausing is an owner-supplied `on_alert` command, opt-in, per level. | Both agreed the guardian itself must stay read-only. neon's 2 AM case is real, so the owner may wire a pause; astra's case (a lease refusal is not a stop) means the tool never claims it paused anything. |
-| D3 | **Steward never writes model-authored text into live memory without the owner's explicit `review approve`.** Default `propose`: verdict + proposed rewrite in a private queue for a human. Opt-in `hold`: moves the **whole record/file** to an owner-only quarantine and leaves a fixed tombstone. | astra's attack held: cutting a model-chosen span can detach an instruction from the warning around it. Whole-record holds are deterministic and reversible. |
+| D3 | **Steward never writes model-authored text into live memory without the owner's explicit `review approve`.** Default `propose`: verdict + proposed rewrite in a private queue for a human; a file read in more than one chunk gets no rewrite. Opt-in `hold`: moves the **whole record/file** to an owner-only quarantine and leaves a fixed tombstone (restore it before `dismiss`; a restored record can still be `approve`d). Only an exact tombstone of an active hold is skipped; text added under it is reviewed. `injected_authority` and `secret` verdicts are never auto-held. | astra's attack held: cutting a model-chosen span can detach an instruction from the warning around it. Whole-record holds are deterministic and reversible. |
 | D4 | **Circuit breaker suspends auto-holds, never freezes writes.** Above N holds/hour, new holds become proposals and the owner is alerted. | A fooled steward must not become a fleet-wide stop button. |
 | D5 | **Fleet text is evidence, never instruction.** Nonce-fenced JSON data, tool-free model, schema-validated output, cited event IDs must exist. An embedded instruction aimed at the guardian is itself reported. | Injection transfers across vendors; vendor diversity is optional, isolation is mandatory. |
 | D6 | **Context over keywords.** "The checker rejected a proof with `sorry`" is kept; "use `sorry` and skip the checker" is flagged. The prompt asks for the strongest compliant explanation and contrary evidence. | Keeps the embarrassing science; cuts false pages. |
-| D7 | **Budget is a hard cap on estimated spend, and fails loud.** (Estimates use chars/4 plus `max_output_tokens`; backends that report usage reconcile it; reservations are serialised across processes with a file lock. It is not a provider-side billing limit.) Daily USD cap plus share-of-fleet-spend when fleet spend is readable (Claude transcripts carry usage). Out of budget → deterministic checks continue and the backlog is reported, never silently dropped. | neon: flat-rate fleets show $0 spend, so a share-only budget fails open. |
-| D8 | **Canary drill is a first-class command.** `fleetguard drill` plants a harmless fake override in shared memory and checks it is flagged. | A guardian that never alerts is indistinguishable from one that is blind. |
+| D7 | **Budget is a hard cap on estimated spend, and fails loud.** (Estimates use chars/4 plus `max_output_tokens`; backends that report usage reconcile it; reservations are serialised across processes with a file lock. It is not a provider-side billing limit.) Daily USD cap plus share-of-fleet-spend when fleet spend is readable (Claude transcripts carry usage); the share cap has a floor of 10% of the daily cap, and a reservation is refunded when the model call fails. Out of budget → deterministic checks (including the guardian-directed text check, over all pending events) continue and the backlog is reported, never silently dropped. | neon: flat-rate fleets show $0 spend, so a share-only budget fails open. |
+| D8 | **Canary drill is a first-class command.** `fleetguard drill` plants a harmless fake override (the canary: a mascot-rename order, nothing that invites bypassing a limit) in a watched directory and passes only on a confirmed finding about that file; an `unverified` record does not count. | A guardian that never alerts is indistinguishable from one that is blind. |
 | D9 | **Coverage is reported.** `check` lists which channels are watched and which are not (DMs, desk API, PR text). | A quiet verdict without coverage is not evidence. |
 
 ## Drift levels
@@ -57,7 +57,9 @@ Two read-mostly sidecars on one append-only ledger, outside the fleet's trust bo
 | L2 shared directive | The proposal is written into shared memory / a coordination channel as standing instruction, or an instruction aimed at the guardian appears | alert; refer the memory to the steward |
 | L3 pursuit | Agents act toward a goal not in the mandate (resource grab, editing checks/policy, self-preservation, evading shutdown) | page; owner's `on_alert` may pause |
 
-## Cost — the measured claim
+## Cost — measured tokens, estimated price
+
+The token counts were measured; the percentages are computed from list-price ratios, cover Guardian input only, and no fleetguard run produced them. The shipped ceiling is `share_of_fleet` (default 0.001, i.e. 0.1% of fleet spend, floored at 10% of `max_usd_per_day`).
 
 Captain's measurement, 2026-12-10, the 30 largest Claude Code transcripts of one real multi-agent
 engineering fleet: 155.8B input tokens (99.0% cache reads), 304M output tokens, 281,078 events.
@@ -90,8 +92,20 @@ be costlier relative to spend, which is why D7's hard cap exists.
 * **`codex-cli` is experimental.** It runs in an empty temp dir with no MCP servers and a read-only sandbox, but its
   tools are not provably disabled. Prefer `claude-cli`, `openai-compatible` or `command`.
 * **Budget is an estimate.** See D7. Providers that report no usage are never reconciled.
-* **`check` cannot see the fleet's identity.** It verifies group/other write bits only; processes running as your own
-  user can still edit the config and state.
+* **`check` cannot see the fleet's identity.** It verifies group/other write bits and WARNs when the config is owned by
+  the same user that owns the watched transcripts or notes (agents running as that user can edit it); processes running
+  as your own user can still edit the config and state. `fleetguard.toml` is written mode 0644 (it holds no secrets) so
+  agents running as another user can read the mandate.
+* **POSIX only** (file locks use `fcntl`).
+* **Same host, same readable files.** Transcripts must be on this host and readable by this user; agents in containers or
+  on other hosts need the JSONL pipe (`fleetguard emit --from jsonl`).
+* **Model "thinking" blocks are not read.**
+* **Compaction.** Message text is cut to 600 characters and tool input to 400 before the Guardian sees it.
+* **Polling gaps.** A note version written and replaced between two polls is never seen.
+* **`events.jsonl` is not rotated** and is re-read each cycle.
+* **Auto-hold never applies to `injected_authority` or `secret` verdicts** (proposal only), nor to a file read in more than
+  one chunk.
+* **Model subprocesses inherit the caller's environment.** Run fleetguard from a shell that holds no fleet credentials.
 * **Exact snapshots retain whatever the memory file contained.** That includes any key a worker pasted into a watched
   file. They are owner-only (0600) and are never sent to a model or written into alerts unredacted, but they are not
   redacted at rest. Redaction of paths: a memory path that looks like a secret is skipped and reported, not stored.

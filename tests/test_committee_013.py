@@ -266,3 +266,23 @@ def test_roundC_claude_argv_excludes_user_settings(monkeypatch):
     llm.call({"model": {"backend": "claude-cli", "model": "haiku", "timeout": 5}}, "p")
     i = seen[0].index("--setting-sources")
     assert seen[0][i + 1] == ""
+
+
+# round 3 -- the lock reloads cursors from disk -----------------------------------------------------------------------
+def test_round3_drill_keeps_cursors_another_process_advanced(make):
+    a, _ = make()
+    b = engine.Ctx(a.cfg)
+    b.cursors["guardian"] = 7
+    b.save()
+    ok, out = engine.drill(a)
+    assert ok, out
+    assert a.state.load("cursors.json", {}).get("guardian") == 7 and a.cursors["guardian"] == 7
+
+
+def test_round3_run_cycle_starts_from_cursors_on_disk(make):
+    a, _ = make()
+    b = engine.Ctx(a.cfg)
+    b.cursors["guardian"] = b.cursors["steward"] = 5
+    b.save()
+    engine.run_cycle(a, only=[])
+    assert a.state.load("cursors.json", {})["guardian"] == 5

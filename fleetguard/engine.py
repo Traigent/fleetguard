@@ -41,7 +41,7 @@ class StateBusy(Exception):
 @contextmanager
 def state_lock(ctx, wait=True):
     """The single state-writer lock (.fleetguard/state.lock): held for a whole run cycle, drill, emit or review write.
-    Re-entrant within one Ctx. wait=False raises StateBusy when another process holds it."""
+    Re-entrant within one Ctx; the outermost acquisition reloads ctx.cursors from disk. wait=False raises StateBusy when another process holds it."""
     if getattr(ctx, "_lock_depth", 0):
         ctx._lock_depth += 1
         try:
@@ -55,6 +55,8 @@ def state_lock(ctx, wait=True):
         except BlockingIOError as e:
             raise StateBusy() from e
         ctx._lock_depth = 1
+        ctx.cursors.clear()  # outermost acquisition: start from what is on disk, never from a copy another process outran
+        ctx.cursors.update(ctx.state.load("cursors.json", {}))
         try:
             yield
         finally:

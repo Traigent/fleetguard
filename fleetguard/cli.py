@@ -270,8 +270,6 @@ def cmd_review(args):
         print("\n".join(review.list_all(ctx)) or "no proposals")
         return
     with engine.state_lock(ctx):
-        ctx.cursors.clear()
-        ctx.cursors.update(ctx.state.load("cursors.json", {}))  # not the copy read before the lock
         print({"approve": review.approve, "restore": review.restore, "dismiss": review.dismiss}[args.action](ctx, args.id))
 
 

@@ -116,7 +116,7 @@ def cmd_init(args):
         sys.exit(f"{p} already exists; not overwriting")
     mem = [str(Path(m).resolve()) for m in (args.memory or [])]
     for m in mem:
-        if not any(c in m for c in "*?["):
+        if not any(c in m for c in "*?[") and not os.path.lexists(m) and not Path(m).suffix:
             Path(m).mkdir(parents=True, exist_ok=True)  # `--memory ./notes` creates the folder the drill needs
     if not mem and (d / "notes").is_dir():
         mem = [str((d / "notes").resolve())]

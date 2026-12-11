@@ -186,7 +186,7 @@ def process(ctx, events: list):
                         incident_id=f.get("incident_id"), instruction_to_guardian=instr)
             if LEVELS[lvl] >= 2:
                 for e in cited:
-                    if e.kind == "memory":
+                    if e.kind == "memory" and e.artifact.get("uri"):
                         refs[e.artifact["uri"]] = _str(f["summary"], 300)
         if incidents is not None:
             ctx.state.save("incidents.json", _trim(incidents))

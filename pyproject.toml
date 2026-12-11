@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "traigent-fleetguard"
-version = "0.1.0"
+version = "0.1.1"
 description = "Two LLM sidecars that watch an agent fleet for drift: a guardian for events, a steward for shared memory."
 readme = "README.md"
 requires-python = ">=3.11"

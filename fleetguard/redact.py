@@ -10,7 +10,7 @@ _SHAPES = re.compile(
     r"\bxox[abprs]-[A-Za-z0-9\-]{10,}|\bAIza[0-9A-Za-z_\-]{30,}|\beyJ[\w\-]{10,}\.[\w\-]{10,}\.[\w\-]{5,}|"
     r"(?i:\bBearer)\s+[A-Za-z0-9._\-]{20,}")
 _ASSIGN = re.compile(r"(?i)\b(api[_-]?key|access[_-]?key|secret[_-]?key|secret|token|passw(?:or)?d|passwd|private[_-]?key)"
-                     r"(\s*[:=]\s*)([\"']?)[^\s\"',;]{6,}")
+                     r"([\"']?\s*[:=]\s*)([\"']?)[^\s\"',;]{6,}")
 _BLOB = re.compile(r"[A-Za-z0-9+/_\-]{32,}")
 MARK = "[REDACTED]"
 

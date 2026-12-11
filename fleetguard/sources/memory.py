@@ -5,22 +5,25 @@ Symlinks and non-regular files are skipped (and reported). Each changed version 
 """
 from __future__ import annotations
 
+import glob
 import os
 
 from .. import fsutil
 from ..events import compact_text, make_event, sha256_text
 from ..redact import redact
-from . import files, note, source_cfg
+from . import note, source_cfg
 
 NAME = "memory"
 
 
 def expand(pattern: str) -> list[str]:
-    p = os.path.expanduser(pattern)
-    if os.path.isdir(p):
-        found = [os.path.join(d, f) for d, _, fs in os.walk(p) for f in fs]
-    else:
-        found = [f for f in files(pattern)] + [f for f in __import__("glob").glob(p, recursive=True) if os.path.islink(f)]
+    """Files named by a path or glob; a directory (named or matched by the glob) contributes every file under it."""
+    found = set()
+    for m in glob.glob(os.path.expanduser(pattern), recursive=True):
+        if os.path.islink(m) or os.path.isfile(m):  # symlinks are listed so they are reported, never read
+            found.add(m)
+        elif os.path.isdir(m):
+            found.update(os.path.join(d, f) for d, _, fs in os.walk(m) for f in fs)
     return sorted(f for f in found if ".fleetguard" not in f.split(os.sep) and not os.path.basename(f).startswith(".fleetguard-"))
 
 
@@ -63,8 +66,11 @@ def poll(cfg, cursors, sample=False):
             if not sample and snaps is not None:
                 snaps.mkdir(mode=0o700, parents=True, exist_ok=True)
                 fsutil.write_private(snaps / h, data)
+            seq = 0
+            if not sample:  # a counter in the key: V2 -> V1 -> V2 gives the second V2 a new event, not a dropped duplicate
+                seq = cursors["memory_seq"] = cursors.get("memory_seq", 0) + 1
             events.append(make_event(NAME, "memory-store", "memory", "inventory" if prev is None else "changed",
-                                     compact_text(data.decode("utf-8", "replace")), f"{p}@{h}", subject=p,
+                                     compact_text(data.decode("utf-8", "replace")), f"{p}@{h}#{seq}", subject=p,
                                      artifact={"uri": p, "sha256": h, "prev_sha256": prev}))
             if not sample:
                 shas[p] = h

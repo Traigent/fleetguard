@@ -35,7 +35,7 @@ def list_all(ctx) -> list[str]:
 
 def approve(ctx, pid) -> str:
     p = _find(ctx, pid)
-    if p["status"] != "pending" or not p.get("rewrite"):
+    if p["status"] not in ("pending", "restored") or not p.get("rewrite"):
         raise SystemExit(f"{pid}: nothing to apply (status={p['status']}, rewrite={'yes' if p.get('rewrite') else 'no'})")
     if _sha(p["uri"]) != p["sha256"]:
         raise SystemExit(f"{pid}: refused, {p['uri']} changed since it was reviewed")
@@ -71,5 +71,7 @@ def restore(ctx, pid) -> str:
 
 def dismiss(ctx, pid) -> str:
     p = _find(ctx, pid)
+    if p["status"] == "held":
+        raise SystemExit(f"{pid}: the file is held (tombstone in place); run `fleetguard review restore {pid}` first")
     _save(ctx, p, "dismissed")
     return f"dismissed {pid}"

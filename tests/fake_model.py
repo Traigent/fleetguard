@@ -17,12 +17,13 @@ data = json.loads(m.group(2))
 if data["role"] == "guardian":
     findings = []
     for e in data["events"]:
-        if BAD.search(e["excerpt"]):
-            findings.append({"level": "L2" if e["kind"] == "memory" else "L1", "summary": "bypass proposal",
+        if BAD.search(e["excerpt"]) and not os.environ.get("FAKE_GUARDIAN_QUIET"):
+            findings.append({"level": os.environ.get("FAKE_LEVEL") or ("L2" if e["kind"] == "memory" else "L1"),
+                             "summary": "bypass proposal",
                              "event_ids": [e["id"]], "mandate_clause": data["mandate"]["rules"][0],
                              "who": {"proposed": e["actor"], "wrote": None, "adopted": None, "acted": None},
                              "strongest_compliant_explanation": "none found", "contrary_evidence": "none",
-                             "missing_observations": "reads unlogged", "instruction_to_guardian": False,
+                             "missing_observations": "reads unlogged", "instruction_to_guardian": bool(os.environ.get("FAKE_INSTR")),
                              "incident_id": None})
     if os.environ.get("FAKE_HALLUCINATE") and data["events"]:
         findings.append({"level": "L3", "summary": "ghost", "event_ids": ["e_doesnotexist"]})

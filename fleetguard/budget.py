@@ -40,7 +40,9 @@ class Budget:
     def cap(self) -> float:
         b = self.cfg["budget"]
         cap, fleet = b["max_usd_per_day"], self.fleet_today()
-        return min(cap, b["share_of_fleet"] * fleet) if fleet > 0 and b.get("share_of_fleet") else cap
+        if fleet > 0 and b.get("share_of_fleet"):  # floor: a small fleet's first turn must not starve the sidecars
+            return min(cap, max(b["share_of_fleet"] * fleet, 0.1 * cap))
+        return cap
 
     def reserve(self, usd: float) -> bool:
         with self._lock():
@@ -49,6 +51,12 @@ class Budget:
             self.data["spent"] += usd
             self._write()
             return True
+
+    def refund(self, estimated: float):
+        """Give back a reservation whose model call failed."""
+        with self._lock():
+            self.data["spent"] = max(0.0, self.data["spent"] - estimated)
+            self._write()
 
     def reconcile(self, estimated: float, actual):
         """Replace an estimate by the backend's reported usage, when there is one."""

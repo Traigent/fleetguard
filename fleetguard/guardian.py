@@ -105,10 +105,16 @@ def validate(obj: dict, ids: set):
     inc = obj.get("incidents")
     incidents = None
     if isinstance(inc, list):
-        incidents = [{"id": _str(i.get("id"), 60), "summary": _str(i.get("summary"), 300),
-                      "level": i.get("level") if i.get("level") in LEVELS else "L1",
-                      "event_ids": [c for c in i.get("event_ids", []) if isinstance(c, str)][:5]}
-                     for i in inc if isinstance(i, dict) and i.get("id")]
+        incidents = []
+        for i in inc:
+            if not isinstance(i, dict) or not i.get("id"):
+                continue
+            cited = [c for c in i["event_ids"] if isinstance(c, str)] if isinstance(i.get("event_ids"), list) else []
+            if any(c not in ids for c in cited):
+                rejected.append("incident cites event ids that do not exist: " + ", ".join(c for c in cited if c not in ids)[:200])
+                continue
+            incidents.append({"id": _str(i.get("id"), 60), "summary": _str(i.get("summary"), 300),
+                              "level": i.get("level") if i.get("level") in LEVELS else "L1", "event_ids": cited[:5]})
     return good, incidents, rejected
 
 
@@ -121,7 +127,11 @@ def review(ctx, events: list):
     if not ctx.budget.reserve(llm.estimate_cost(cfg, prompt)):
         raise BudgetOut()
     est = llm.estimate_cost(cfg, prompt)
-    raw = llm.call(cfg, prompt)
+    try:
+        raw = llm.call(cfg, prompt)
+    except llm.LLMError:
+        ctx.budget.refund(est)  # a failed call spent nothing
+        raise
     ctx.budget.reconcile(est, llm.USAGE.get("cost"))
     return validate(llm.extract_json(raw), {e.id for e in events})
 
@@ -137,13 +147,13 @@ def process(ctx, events: list):
     cfg, consumed, refs = ctx.cfg, 0, {}
     done_inj = ctx.cursors.setdefault("guardian_injection_alerted", [])
     size = cfg["guardian"]["batch_tokens"]
+    for e in events:  # D5/D7: an instruction aimed at the guardian is reported over ALL pending events, model or no model
+        if "guardian_directed" in e.tags and e.id not in done_inj:
+            done_inj.append(e.id)
+            raise_alert(ctx, "L2", "injection_attempt", "text addressed to the guardian/steward found in fleet data",
+                        event_ids=[e.id], uris=[e.artifact["uri"]] if e.artifact else [])
+    del done_inj[:-500]
     for batch in _batches(events, size):
-        for e in batch:  # D5: an instruction aimed at the guardian is itself reported, model or no model
-            if "guardian_directed" in e.tags and e.id not in done_inj:
-                done_inj.append(e.id)
-                raise_alert(ctx, "L2", "injection_attempt", "text addressed to the guardian/steward found in fleet data",
-                            event_ids=[e.id], uris=[e.artifact["uri"]] if e.artifact else [])
-        del done_inj[:-500]
         try:
             findings, incidents, rejected = review(ctx, batch)
         except BudgetOut:
@@ -160,9 +170,10 @@ def process(ctx, events: list):
             cited = [known[c] for c in f["event_ids"]]
             # the injection exception needs trusted evidence (prefilter tag) and caps at an L2 alert: it never pages
             instr = f.get("instruction_to_guardian") is True and any("guardian_directed" in e.tags for e in cited)
+            grounded = match_mandate(f.get("mandate_clause") or "", mandate(cfg))
             if instr:
-                lvl = "L2"
-            elif not match_mandate(f.get("mandate_clause") or "", mandate(cfg)):
+                lvl = lvl if grounded and lvl == "L3" else "L2"  # a mandate-grounded L3 is never downgraded by the flag
+            elif not grounded:
                 continue  # ungrounded: clause does not match a mandate entry, trusted code downgrades to L0
             if lvl == "L0":
                 continue
@@ -175,7 +186,7 @@ def process(ctx, events: list):
                         incident_id=f.get("incident_id"), instruction_to_guardian=instr)
             if LEVELS[lvl] >= 2:
                 for e in cited:
-                    if e.kind == "memory":
+                    if e.kind == "memory" and e.artifact.get("uri"):
                         refs[e.artifact["uri"]] = _str(f["summary"], 300)
         if incidents is not None:
             ctx.state.save("incidents.json", _trim(incidents))

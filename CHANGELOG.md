@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-11
+
+### Changed
+
+- README and package page: say plainly what fleetguard is, and link the Steward to OWASP risk ASI06 (Memory & Context Poisoning). Package keywords and classifiers added.
+
 ## [0.1.1] - 2026-12-11
 
 ### Fixed

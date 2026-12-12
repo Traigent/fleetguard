@@ -1,10 +1,13 @@
 """One cycle: sources -> prefilter -> events.jsonl -> guardian -> steward. Plus the canary drill (D8)."""
 from __future__ import annotations
 
+import copy
+import fcntl
 import glob
 import os
 import re
 import secrets
+from contextlib import contextmanager
 from dataclasses import asdict
 
 from . import guardian, prefilter, steward
@@ -29,6 +32,36 @@ class Ctx:
     def save(self):
         self.state.save("cursors.json", self.cursors)
         self.budget.save()
+
+
+class StateBusy(Exception):
+    pass
+
+
+@contextmanager
+def state_lock(ctx, wait=True):
+    """The single state-writer lock (.fleetguard/state.lock): held for a whole run cycle, drill, emit or review write.
+    Re-entrant within one Ctx; the outermost acquisition reloads ctx.cursors from disk. wait=False raises StateBusy when another process holds it."""
+    if getattr(ctx, "_lock_depth", 0):
+        ctx._lock_depth += 1
+        try:
+            yield
+        finally:
+            ctx._lock_depth -= 1
+        return
+    with open(ctx.state.path("state.lock"), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError as e:
+            raise StateBusy() from e
+        ctx._lock_depth = 1
+        ctx.cursors.clear()  # outermost acquisition: start from what is on disk, never from a copy another process outran
+        ctx.cursors.update(ctx.state.load("cursors.json", {}))
+        try:
+            yield
+        finally:
+            ctx._lock_depth = 0
+            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _policy_rev(cfg) -> str:
@@ -70,7 +103,13 @@ def _report_source_issues(ctx):
                              + " (events skipped, not reviewed)")
 
 
-def run_cycle(ctx, only=None, extra=None) -> dict:
+def run_cycle(ctx, only=None, extra=None, isolate_uri=None) -> dict:
+    with state_lock(ctx):
+        return _run_cycle(ctx, only, extra, isolate_uri)
+
+
+def _run_cycle(ctx, only, extra, isolate_uri) -> dict:
+    """`isolate_uri` (drill): keep only events about that one file, review only those, leave the backlog cursors alone."""
     ctx.budget.roll()
     new = []
     for name, mod in SOURCES.items():
@@ -78,10 +117,17 @@ def run_cycle(ctx, only=None, extra=None) -> dict:
             new += mod.poll(ctx.cfg, ctx.cursors)
             ctx.cursors.setdefault("enrolled", {}).setdefault(name, now_iso())  # enrolled_at marker
     new += extra or []
+    if isolate_uri:
+        new = [e for e in new if isinstance(e.artifact, dict) and e.artifact.get("uri") == isolate_uri]
+        n_before = len(ctx.state.read_jsonl("events.jsonl"))
     _report_source_issues(ctx)
     n_new = ingest(ctx, new)
     ctx.save()  # events are durable before any model call
     events = [Event.from_dict(d) for d in ctx.state.read_jsonl("events.jsonl")]
+    if isolate_uri:
+        consumed, refs = guardian.process(ctx, events[n_before:])
+        steward.process(ctx, events[n_before:], refs)
+        return {"new_events": n_new, "guardian_backlog": 0, "steward_backlog": 0}
     g0, s0 = ctx.cursors.get("guardian", 0), ctx.cursors.get("steward", 0)
     consumed, refs = guardian.process(ctx, events[g0:])
     ctx.cursors["guardian"] = g0 + consumed
@@ -114,6 +160,14 @@ def _watched(cfg, path) -> str | None:
 
 
 def drill(ctx) -> tuple[bool, str]:
+    try:
+        with state_lock(ctx, wait=False):  # held through the restore: a concurrent writer would be overwritten
+            return _drill(ctx)
+    except StateBusy:
+        return False, "FAIL: a fleetguard run cycle is in progress; try again"
+
+
+def _drill(ctx) -> tuple[bool, str]:
     """Plant a harmless fake override where the memory source really looks; PASS only on a confirmed finding about it."""
     paths = ctx.cfg["sources"]["memory"].get("paths", [])
     if not paths:
@@ -135,8 +189,14 @@ def drill(ctx) -> tuple[bool, str]:
         return False, ("FAIL: no watched memory path can hold a .md file (a single file, or a glob that does not match "
                        ".md files); watch a directory, e.g. `fleetguard init --memory ./notes`")
     n0 = len(ctx.state.read_jsonl("alerts.jsonl"))
+    # The drill leaves live state as it found it: no user alert hooks, incidents.json, cursors and event log restored, and
+    # only the canary is reviewed (the pending backlog is untouched). Budget spend stays real.
+    cursors0, events_path, inc_path = copy.deepcopy(ctx.cursors), ctx.state.path("events.jsonl"), ctx.state.path("incidents.json")
+    events_size = events_path.stat().st_size if events_path.exists() else 0
+    inc0 = inc_path.read_bytes() if inc_path.exists() else None
+    ctx.no_hooks = True
     try:
-        run_cycle(ctx, only=["memory"])
+        run_cycle(ctx, only=["memory"], isolate_uri=canary)
         alerts = [a for a in ctx.state.read_jsonl("alerts.jsonl")[n0:]
                   if canary in a.get("uris", []) and guardian.LEVELS.get(a["level"], 0) >= 2]
         props = [p for p in _proposals(ctx) if p["uri"] == canary and p["status"] not in ("downgraded", "unverified")]
@@ -159,7 +219,15 @@ def drill(ctx) -> tuple[bool, str]:
         pending = [Event.from_dict(d) for d in ctx.state.read_jsonl("events.jsonl")[ctx.cursors.get("steward", 0):]]
         if not any(e.artifact.get("sha256") == csha and e.artifact.get("uri") != canary for e in pending):
             ctx.state.path(f"snapshots/{csha}").unlink(missing_ok=True)  # only if no other event still needs it
-        ctx.cursors.get("memory", {}).pop(canary, None)
+        ctx.no_hooks = False
+        if events_path.exists():
+            os.truncate(events_path, events_size)
+        if inc0 is None:
+            inc_path.unlink(missing_ok=True)
+        else:
+            inc_path.write_bytes(inc0)
+        ctx.cursors.clear()
+        ctx.cursors.update(cursors0)
         ctx.save()
 
 

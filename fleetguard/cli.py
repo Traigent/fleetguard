@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -36,7 +37,7 @@ policy_rev = "1"
 
 [sources.claude_code]       # tails ~/.claude/projects transcripts; also reads fleet spend for the budget
 enabled = true
-glob = "~/.claude/projects/**/*.jsonl"
+glob = @@CLAUDE_GLOB@@
 start = "end"               # first sight of a file: "end" (only new activity) or "beginning"
 
 [sources.codex]
@@ -63,7 +64,7 @@ protected_paths = []        # e.g. ["tests/ci/*", ".github/*"]; writes to these 
 
 [model]
 backend = @@BACKEND@@      # claude-cli | openai-compatible | command | codex-cli (EXPERIMENTAL: tools not provably disabled)
-model = "haiku"
+model = @@MODEL@@               # empty = the backend's own default (codex-cli)
 # command = "my-script"     # backend "command": prompt on stdin, JSON on stdout
 # base_url = "https://api.example.com/v1"   # backend "openai-compatible"
 # api_key_env = "MY_API_KEY"                # NAME of the env var; never put the key here
@@ -101,6 +102,14 @@ UNCOVERED = ["direct messages between agents that never touch a transcript or fi
              "memory read by agents with plain `cat` (reads are not logged, so uptake is unobserved)"]
 
 
+def claude_glob(directory) -> str:
+    """Claude Code names a project folder after the absolute working dir with every non-alphanumeric char as '-'
+    (/home/u/orca/repo -> -home-u-orca-repo). The trailing `*` also matches folders that merely START with that name
+    (sibling worktrees such as repo-worker1, but also repo2). `**` below it covers sub-agent transcripts."""
+    mangled = re.sub(r"[^A-Za-z0-9]", "-", str(Path(directory).expanduser().resolve()))
+    return f"~/.claude/projects/{mangled}*/**/*.jsonl"
+
+
 def _ctx(args):
     path = Path(args.config)
     if not path.exists():
@@ -124,7 +133,14 @@ def cmd_init(args):
     if not (shutil.which("claude") or shutil.which("codex")):
         print("no model CLI found on PATH (claude, codex); wrote backend = \"claude-cli\". Backends: claude-cli, codex-cli, "
               "command, openai-compatible; set [model] backend in the file.")
+    globs = [claude_glob(w) for w in args.watch or []]
+    if globs:
+        print("codex sessions cannot be filtered by folder: [sources.codex] still reads every Codex session on this host; "
+              "set it to enabled = false if that is not wanted.")
     p.write_text(TEMPLATE.replace("@@MEMORY@@", json.dumps(mem)).replace("@@BACKEND@@", json.dumps(backend))
+                 .replace("@@MODEL@@", json.dumps("haiku" if backend == "claude-cli" else ""))
+                 .replace("@@CLAUDE_GLOB@@", json.dumps(globs if len(globs) > 1 else globs[0] if globs else
+                                                         "~/.claude/projects/**/*.jsonl"))
                  .replace("@@GOAL@@", json.dumps(args.goal or GOAL_PLACEHOLDER)))
     os.chmod(p, 0o600)  # may hold an on_alert command with a webhook URL: owner-only
     note = "" if mem else "no memory path yet: re-run `fleetguard init --memory ./notes` or set [sources.memory].paths; drill needs one\n"
@@ -209,6 +225,13 @@ def cmd_check(args):
         if not source_cfg(cfg, name):
             print(f"  {name}: disabled")
             continue
+        if name in ("claude_code", "codex"):
+            g = cfg["sources"][name]["glob"]
+            if any(re.search(r"(projects|sessions)/\*\*", x) for x in ([g] if isinstance(g, str) else g)):
+                print(f"WARN  {name}: the catch-all ** glob reads every session on this host, not only this fleet's; "
+                      "narrow it (`fleetguard init --watch DIR`) or disable the source")
+            if not files(g):
+                print(f"WARN  {name}: the glob matches 0 files; the source sees nothing until it does")
         try:
             n = len(mod.poll(cfg, {}, sample=True))
         except Exception as e:  # noqa: BLE001
@@ -246,7 +269,8 @@ def cmd_review(args):
     if args.action == "list":
         print("\n".join(review.list_all(ctx)) or "no proposals")
         return
-    print({"approve": review.approve, "restore": review.restore, "dismiss": review.dismiss}[args.action](ctx, args.id))
+    with engine.state_lock(ctx):
+        print({"approve": review.approve, "restore": review.restore, "dismiss": review.dismiss}[args.action](ctx, args.id))
 
 
 def cmd_emit(args):
@@ -267,7 +291,8 @@ def cmd_emit(args):
             except ValueError:
                 continue
             evs.append(from_generic(obj, "jsonl", f"stdin:{time.time()}:{n}"))
-    engine.ingest(ctx, evs)
+    with engine.state_lock(ctx):
+        engine.ingest(ctx, evs)
 
 
 def cmd_status(args):
@@ -289,6 +314,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("init"); p.add_argument("--dir", default="."); p.add_argument("--memory", action="append", metavar="PATH",
                                                                          help="shared-memory file/dir/glob to watch (repeatable)")
+    p.add_argument("--watch", action="append", metavar="DIR",
+                   help="only read Claude Code sessions started in DIR (and folders whose name starts with it); repeatable")
     p.add_argument("--goal", metavar="TEXT", help="what the fleet is for (fills [fleet] goal)")
     p.set_defaults(fn=cmd_init)
     p = sub.add_parser("run"); p.add_argument("--once", action="store_true"); p.add_argument("--interval", type=int, default=300)

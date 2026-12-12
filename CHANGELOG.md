@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-12
+
+### Added
+
+- `fleetguard init --watch DIR` (repeatable): read only the Claude Code sessions started in DIR, plus folders whose name starts with it (for example sibling worktrees). `glob` in `[sources.claude_code]` and `[sources.codex]` may now be a list.
+- `fleetguard check` warns when a Claude Code or Codex source uses the catch-all `**` glob (every session on the host), and when an enabled source matches no files.
+- An `ungrounded_finding` info alert, so a Guardian finding whose rule quote matches no mandate entry is recorded instead of silently dropped.
+
+### Fixed
+
+- The Guardian no longer rejects a finding that cites an event from an earlier cycle together with one from the current batch.
+- In propose mode the alert now says the Steward recommends a hold that was not applied, and names the proposal; only a real hold says "held".
+- On a machine with only `codex`, `init` no longer writes `model = "haiku"`; an empty model leaves the choice to Codex.
+- The Claude backend now reads the real cost Claude reports, so the daily budget uses actual spend, not an estimate.
+- `drill` no longer fires your `on_alert` commands, reviews only its own canary, and leaves incidents, cursors and the pending backlog as it found them.
+- The Claude backend no longer loads your own Claude settings or CLAUDE.md into fleetguard's model calls.
+- A single state lock stops `drill` from overwriting what a concurrent `run`, `emit` or `review` writes; `drill` now says to try again if a cycle is in progress.
+- Rule quotes are matched ignoring case and punctuation, as the Steward already did.
+
 ## [0.1.2] - 2026-12-11
 
 ### Changed

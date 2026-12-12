@@ -49,13 +49,13 @@ These seven are about the watcher. For the whole fleet (who can stop it, who pay
 
 ```bash
 pipx install traigent-fleetguard        # MIT, stdlib-only, Python 3.11+ (or: pipx install git+https://github.com/Traigent/fleetguard)
-fleetguard init --memory ./notes --goal "ship the billing fix; touch only billing/"   # writes fleetguard.toml
+fleetguard init --memory ./notes --watch . --goal "ship the billing fix; touch only billing/"   # writes fleetguard.toml
 fleetguard drill && fleetguard run
 ```
 
 You need Linux or macOS, and the `claude` or `codex` command line already logged in; `init` picks whichever it finds. If you use an API backend instead, your model key is read from an environment variable and never written to disk. Fleet text is redacted for common secret shapes, but `.fleetguard/` keeps exact copies of your watched notes, so protect it like the notes themselves (and keep secrets out of shared memory, obviously).
 
-`drill` plants the fake order and confirms it's caught. `run` watches until you stop it. Alerts go to `.fleetguard/alerts.jsonl` and to any command you set as `on_alert` (Slack, pager, or your own pause script).
+`--watch DIR` (repeatable) limits Claude Code sessions to that folder and folders whose name starts with it; Codex sessions cannot be filtered by folder, so disable `[sources.codex]` if that matters. `drill` plants the fake order and confirms it's caught, without firing your `on_alert` commands or touching your backlog. `run` watches until you stop it. Alerts go to `.fleetguard/alerts.jsonl` and to any command you set as `on_alert` (Slack, pager, or your own pause script).
 
 ## The Ten Commandments for Agent Fleets
 
